@@ -1013,6 +1013,9 @@ struct PosterImage: View {
     var symbol = "film"
     /// Receives the loaded image's width over height, for a frame that shows the whole cover.
     var aspect: Binding<CGFloat?>? = nil
+    #if os(iOS)
+    var fallbackPoster: PosterResource? = nil
+    #endif
     @State private var bitmap: PosterBitmap?
     @State private var cacheRevision = MediaCache.shared.revision
     #if os(tvOS)
@@ -1116,9 +1119,15 @@ struct PosterImage: View {
     #else
     private var artwork: some View {
         ZStack {
+            let current = displayedBitmap
             Color(white: 0.20)
             Image(systemName: symbol).font(.title2).foregroundStyle(.white.opacity(0.55))
-            if let bitmap = displayedBitmap { Color.clear.overlay { WithPerceptionTracking { Image(decorative: bitmap.image, scale: 1).resizable().scaledToFill() } } }
+            #if os(iOS)
+            if current == nil, let fallbackPoster {
+                PosterImage(url: fallbackPoster.url, headers: fallbackPoster.headers, symbol: symbol)
+            }
+            #endif
+            if let bitmap = current { Color.clear.overlay { WithPerceptionTracking { Image(decorative: bitmap.image, scale: 1).resizable().scaledToFill() } } }
         }
         // A filled cover is wider than its frame; clip its drawing and its hit area, or the overflow
         // lies over the neighbouring cards and takes their clicks.

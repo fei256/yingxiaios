@@ -402,6 +402,36 @@ private struct ResultRow: Codable { let name: String; let passed: Bool; let fail
             let expired = await store.answer(for: "fixture", now: Date().addingTimeInterval(2 * 86400))
             try expect(expired == nil, "Negative answers failed to expire")
         }
+        await run("browse snapshots survive reopening and respect retention and scoped clearing") {
+            let id = UUID().uuidString
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+            let home = BrowsingCache(id + "-home", defaultHours: 168, root: root)
+            let sources = BrowsingCache(id + "-sources", defaultHours: 12, root: root)
+            defer {
+                UserDefaults.standard.removeObject(forKey: home.preferenceKey)
+                try? FileManager.default.removeItem(at: root)
+            }
+            let old = Date().addingTimeInterval(-7200)
+            home.save(["A"], key: "first", ticket: home.ticket(), date: old)
+            sources.save(["B"], key: "first", ticket: sources.ticket())
+            let reopened = BrowsingCache(id + "-home", defaultHours: 168, root: root)
+            try expect(reopened.read([String].self, key: "first")?.value == ["A"], "Home snapshot lost on reopening")
+            UserDefaults.standard.set(1, forKey: home.preferenceKey)
+            try expect(reopened.read([String].self, key: "first") == nil, "Shorter retention ignored")
+            let previous = home.ticket()
+            try await Task.sleep(for: .milliseconds(2))
+            home.save(["new"], key: "race", ticket: home.ticket())
+            home.save(["stale"], key: "race", ticket: previous)
+            try expect(home.read([String].self, key: "race")?.value == ["new"], "Slow request superseded a newer refresh")
+            home.clear()
+            home.save(["late"], key: "first", ticket: previous)
+            try expect(home.read([String].self, key: "first") == nil, "Old request recreated a cleared page")
+            try expect(sources.read([String].self, key: "first")?.value == ["B"], "Clearing Home removed a source")
+            UserDefaults.standard.set(0, forKey: home.preferenceKey)
+            home.save(["off"], key: "first", ticket: home.ticket())
+            UserDefaults.standard.set(12, forKey: home.preferenceKey)
+            try expect(home.read([String].self, key: "first") == nil, "Disabled cache stored a page")
+        }
         return results
     }
 }

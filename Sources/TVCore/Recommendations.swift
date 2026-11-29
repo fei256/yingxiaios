@@ -95,21 +95,24 @@ public struct Recommendation: Identifiable, Hashable, Sendable {
     }
 
     public func load(client: CatalogClient, subscriptionDate: Date, force: Bool = false) async {
-        let key = "\(client.origin)|\(subscriptionDate.timeIntervalSince1970)|\(client.site.key)"
+        let account = SourceAccounts.cookie(client.site.isBilibili ? "bilibili" : client.site.account)
+        let key = "\(client.origin)|\(subscriptionDate.timeIntervalSince1970)|\(client.site.key)|\(PluginChecksum.sha256(Data(account.utf8)))|\(BrowsingCache.sources.revision)"
         let token = UUID(); generation = token
         if identity != key { items = []; categories = [] }
         identity = key; site = client.site; error = nil
-        if !force, let cached = cache[key], Date().timeIntervalSince(cached.date) < 600 {
+        if !force, BrowsingCache.sources.hours > 0, let cached = cache[key], Date().timeIntervalSince(cached.date) < 600 {
             items = cached.items; categories = cached.categories; busy = false; return
         }
         busy = true
         do {
-            let result = try await client.recommendationPage()
+            let result = try await client.recommendationPage(refresh: force)
             try Task.checkCancellation()
             guard generation == token else { return }
             items = result.items; categories = result.categories; busy = false
-            cache[key] = Cached(items: result.items, categories: result.categories, date: Date())
-            if cache.count > 4, let oldest = cache.min(by: { $0.value.date < $1.value.date })?.key { cache[oldest] = nil }
+            if BrowsingCache.sources.hours > 0 {
+                cache[key] = Cached(items: result.items, categories: result.categories, date: Date())
+                if cache.count > 4, let oldest = cache.min(by: { $0.value.date < $1.value.date })?.key { cache[oldest] = nil }
+            }
         } catch {
             guard generation == token else { return }
             busy = false

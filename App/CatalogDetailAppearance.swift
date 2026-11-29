@@ -30,11 +30,10 @@ struct CatalogDetailBackdrop: View {
                     .frame(width: width, height: heroHeight)
                     .scaleEffect(reduceMotion ? 1 : 1 + max(0, -scrollY) / max(heroHeight, 1), anchor: .top)
                     .offset(y: reduceMotion ? 0 : -max(0, scrollY) * 0.28)
-                    .mask {
+                    .overlay {
                         LinearGradient(stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.62),
-                            .init(color: .clear, location: 1),
+                            .init(color: paint.color.opacity(0), location: 0.62),
+                            .init(color: paint.color, location: 1),
                         ], startPoint: .top, endPoint: .bottom)
                     }
                     .frame(width: width, height: heroHeight, alignment: .top).clipped()

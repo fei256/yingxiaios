@@ -6,10 +6,7 @@ import MediaPlayer
 import TVCore
 import UniformTypeIdentifiers
 
-/// The iPhone and iPad player. The picture plays in a layer of our own and every control is drawn here: AVKit's
-/// controls on iOS keep AirPlay and volume in a row of their own above anything laid over them and take no buttons
-/// of ours, so the title, our buttons, AirPlay and Picture in Picture couldn't share one row. Back and the title sit
-/// on the left of the top row, the buttons on the right, play and skip in the middle, and the seek bar at the bottom.
+/// The iPhone and iPad player draws its controls over the video layer.
 struct MobilePlayerView: View {
     let channel: Channel
     let session: PlaybackSession
@@ -33,8 +30,6 @@ struct MobilePlayerView: View {
     var toggleFullScreen: (() -> Void)? = nil
 
     @Environment(Store.self) private var store
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pip = PictureInPicture.shared
@@ -68,7 +63,7 @@ struct MobilePlayerView: View {
     @State private var boost: SpeedBoost?
     @State private var holding = false
     @AppStorage(SpeedBoost.key) private var holdSpeed = SpeedBoost.standard
-    @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = false
+    @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = PlaybackInfo.showsByDefault
     @State private var bottomControlsHeight: CGFloat = 0
     @State private var noticeStackHeight: CGFloat = 0
     @State private var noticeExpiryRevision = 0
@@ -205,22 +200,6 @@ struct MobilePlayerView: View {
     }
 
     private var controlsVisible: Bool { chromeVisible && !locked }
-
-    private var playbackInformation: some View {
-        WithPerceptionTracking {
-            if controlsVisible && showsPlaybackInfo && session.showsPicture && session.error == nil && !pip.active && playingOn == nil,
-               let summary = session.engine.playbackInfo.videoWithBitrate {
-                Text(verbatim: summary)
-                    .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.8)
-                    .padding(.horizontal, 10).padding(.vertical, 8)
-                    .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("player.info")
-                    .padding(.top, inline ? 0 : 8)
-            }
-        }
-    }
 
     private var playbackNotices: some View {
         WithPerceptionTracking {
@@ -656,7 +635,7 @@ struct MobilePlayerView: View {
         }
     }
 
-    /// Play, skip and the seek bar wait for the stream: while it connects or after it fails, only the top row shows.
+    /// Transport controls become available once the stream is ready.
     private var showsTransport: Bool { !session.loading && session.error == nil }
     /// At the top of a watch page: smaller controls, and the page has the title.
     private var inline: Bool { layout == .inline }
@@ -674,7 +653,6 @@ struct MobilePlayerView: View {
             .allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 0) {
                 topRow
-                if !inline { playbackInformation }
                 Spacer(minLength: 0)
                 if showsTransport {
                     VStack(spacing: 0) {
@@ -686,9 +664,12 @@ struct MobilePlayerView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                         if abs(bottomControlsHeight - height) > 0.5 { bottomControlsHeight = height }
                     }
+                } else {
+                    informationButton.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
-            .padding(inline ? 8 : 16)
+            .padding([.horizontal, .bottom], inline ? 8 : 16)
+            .padding(.top, inline ? 8 : 4)
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
@@ -700,40 +681,7 @@ struct MobilePlayerView: View {
     /// Always-visible corner actions share 48 pt targets. The rotation button stays at the upper right.
     private var topRow: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(channel.historyContext?.videoName ?? channel.name)
-                        .font(.system(size: inline ? 13 : 16, weight: .semibold)).lineLimit(1)
-                        .accessibilityIdentifier("player.title")
-                    if let episode = channel.historyContext?.episodeName, !episode.isEmpty,
-                       episode != channel.historyContext?.videoName {
-                        Text(episode).font(.system(size: inline ? 10 : 12, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-                            .accessibilityIdentifier("player.episodeTitle")
-                    }
-                    if controlsVisible, playerSize.width <= 600, let status = session.cacheStatus {
-                        Text(status).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                            .accessibilityIdentifier("player.cacheStatus")
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                if inline { playbackInformation }
-                if controlsVisible && playerSize.width > 600 {
-                    VStack(alignment: .trailing, spacing: 3) {
-                        if let status = session.cacheStatus {
-                            Text(status).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                                .accessibilityIdentifier("player.cacheStatus")
-                        }
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            WithPerceptionTracking {
-                                HStack(spacing: 8) {
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(max(0, session.transfer.bytesPerSecond ?? 0)), countStyle: .file) + "/s")
-                                    Text(context.date, style: .time)
-                                }.font(.caption2.monospacedDigit()).lineLimit(1)
-                            }
-                        }
-                    }
-                }
-            }.padding(.horizontal, 6)
+            if controlsVisible { statusRow }
             HStack(spacing: playerSize.width < 350 ? 2 : 8) {
                 Button(action: close) { Image(systemName: "chevron.backward").playerControlTarget() }
                     .buttonStyle(PlayerToolbarButtonStyle()).accessibilityLabel("返回").accessibilityIdentifier("player.close")
@@ -747,10 +695,7 @@ struct MobilePlayerView: View {
                             Image(systemName: "aspectratio").playerControlTarget()
                         }.buttonStyle(PlayerToolbarButtonStyle(selected: localPanel == .aspect)).accessibilityLabel("画面比例")
                             .accessibilityIdentifier("player.aspect")
-                        Button { togglePanel(.information) } label: {
-                            Image(systemName: "info.circle").playerControlTarget()
-                        }.buttonStyle(PlayerToolbarButtonStyle(selected: localPanel == .information)).accessibilityLabel("视频信息")
-                            .accessibilityIdentifier("player.information")
+                        if controlsVisible && !inline && playerSize.width >= 600 { cacheLabel }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -776,13 +721,89 @@ struct MobilePlayerView: View {
         .simultaneousGesture(TapGesture().onEnded { poke() })
     }
 
-    /// The title area uses one presentation at a time, with technical information in its own popup.
+    private var statusRow: some View {
+        let name = channel.historyContext?.videoName ?? channel.name
+        let episode = channel.historyContext?.episodeName
+        let title = [name, episode == name ? nil : episode].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let titleView = Text(verbatim: title).truncationMode(.middle)
+            .frame(maxWidth: .infinity).accessibilityIdentifier("player.title")
+
+        return Group {
+            if inline {
+                VStack(spacing: 2) { titleView; cacheLabel }
+            } else if playerSize.width >= 600 {
+                HStack(spacing: 8) {
+                    timeAndSpeed.frame(width: 134, alignment: .leading)
+                    titleView
+                    PlayerBatteryIndicator().frame(width: 134, alignment: .trailing)
+                }
+            } else {
+                VStack(spacing: 3) {
+                    HStack {
+                        timeAndSpeed
+                        Spacer(minLength: 4)
+                        cacheLabel
+                        Spacer(minLength: 4)
+                        PlayerBatteryIndicator()
+                    }
+                    titleView
+                }
+            }
+        }
+        .font(.caption.weight(.medium)).lineLimit(1)
+        .shadow(color: .black.opacity(0.75), radius: 2, y: 1)
+    }
+
+    @ViewBuilder private var cacheLabel: some View {
+        if let status = session.cacheStatus {
+            Text(status).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+                .lineLimit(1).accessibilityIdentifier("player.cacheStatus")
+        }
+    }
+
+    private var timeAndSpeed: some View {
+        HStack(spacing: 6) {
+            TimelineView(.everyMinute) { Text($0.date, style: .time) }
+            if let rate = session.transfer.bytesPerSecond {
+                let formatted = PlaybackSession.rate(rate)
+                Text(verbatim: formatted).accessibilityLabel("下载速度 " + formatted)
+            }
+        }.monospacedDigit()
+    }
+
     private var infoRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PlayerTitleLogo(channel: channel, compact: verticalSizeClass != .compact && horizontalSizeClass == .compact)
-            PlayerMediaBadges(session: session, channel: channel)
-                .frame(maxWidth: min(520, playerSize.width * 0.8), alignment: .leading)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 2)
+        HStack(alignment: .bottom, spacing: 8) {
+            PlayerTitleLogo(channel: channel, compact: playerSize.width < 600)
+            Spacer(minLength: 0)
+            informationButton
+        }.padding(.bottom, 2)
+    }
+
+    private var informationButton: some View {
+        let ready = showsTransport
+        let showSummary = controlsVisible && ready && showsPlaybackInfo && session.showsPicture && !pip.active && playingOn == nil
+        let tags = showSummary ? session.engine.playbackInfo.badges : []
+        return Button { togglePanel(.information) } label: {
+            VStack(alignment: .trailing, spacing: 3) {
+                if ready {
+                    PlayerMediaBadges(session: session, channel: channel)
+                }
+                if tags.isEmpty {
+                    Image(systemName: "info.circle")
+                } else {
+                    Text(verbatim: tags.joined(separator: "   "))
+                        .font(.caption.weight(.semibold)).monospacedDigit()
+                        .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                        .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                        .accessibilityIdentifier("player.info")
+                }
+            }
+            .playerControlTarget()
+        }
+        .buttonStyle(PlayerToolbarButtonStyle(selected: localPanel == .information))
+        .frame(maxWidth: min(520, max(48, playerSize.width * 0.58)), alignment: .trailing)
+        .accessibilityLabel("视频信息").accessibilityValue(tags.joined(separator: "，"))
+        .accessibilityIdentifier("player.information")
     }
 
     private var fillsScreen: Bool {
@@ -1429,6 +1450,50 @@ struct MobilePlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
         .playerBleed(!inline)
+    }
+}
+
+@MainActor
+private struct PlayerBatteryIndicator: View {
+    // UIDevice monitoring is shared by all player windows.
+    private static var readers = 0
+    private static var previouslyEnabled = false
+    @State private var percent: Int?
+    @State private var charging = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let percent {
+                Text("\(percent)%").monospacedDigit()
+                Image(systemName: charging ? "battery.100.bolt" : "battery.\(min(4, (percent + 12) / 25) * 25)")
+                    .foregroundStyle(charging ? Color.green : Color.white)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(charging ? "正在充电" : "电量")
+        .accessibilityValue(percent.map { "\($0)%" } ?? "")
+        .accessibilityHidden(percent == nil)
+        .onAppear {
+            if Self.readers == 0 {
+                Self.previouslyEnabled = UIDevice.current.isBatteryMonitoringEnabled
+                UIDevice.current.isBatteryMonitoringEnabled = true
+            }
+            Self.readers += 1
+            refresh()
+        }
+        .onDisappear {
+            Self.readers -= 1
+            if Self.readers == 0 { UIDevice.current.isBatteryMonitoringEnabled = Self.previouslyEnabled }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification)) { _ in refresh() }
+    }
+
+    private func refresh() {
+        let device = UIDevice.current
+        let level = device.batteryLevel
+        percent = (0...1).contains(level) ? Int((level * 100).rounded()) : nil
+        charging = device.batteryState == .charging || device.batteryState == .full
     }
 }
 

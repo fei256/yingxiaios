@@ -34,7 +34,7 @@ struct PlaybackView: View {
     @AppStorage(VideoEnhancement.upscaleKey) private var upscalesVideo = false
     @AppStorage(VideoEnhancement.smoothKey) private var smoothsVideo = false
     #if os(tvOS)
-    @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = false
+    @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = PlaybackInfo.showsByDefault
     @State private var playbackSpeed: Float = 1
     @State private var fillsScreen = false
     #endif
@@ -1203,7 +1203,7 @@ private struct DesktopPlaybackView: View {
     @State private var showsEpisodes = false
     @AppStorage(VideoEnhancement.upscaleKey) private var upscalesVideo = false
     @AppStorage(VideoEnhancement.smoothKey) private var smoothsVideo = false
-    @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = false
+    @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = PlaybackInfo.showsByDefault
     /// Devices with Yingxia open, for the Play On button; and the one the video was sent to.
     @State private var tvBrowser = PlayOnBrowser()
     @State private var playingOn: String?

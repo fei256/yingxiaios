@@ -492,7 +492,14 @@ struct FavoritesView: View {
                         }
                     }.pageContainer()
                 }
-            }.screenBackdrop().tabTitle(AppSection.favorites.title)
+            }
+            #if os(iOS)
+            .localSettingsCanvas()
+            .toolbarBackground(.hidden, for: .navigationBar)
+            #else
+            .screenBackdrop()
+            #endif
+            .tabTitle(AppSection.favorites.title)
             .confirmationDialog("清空收藏？", isPresented: $confirmsClear, titleVisibility: .visible) {
                 Button("清空收藏", role: .destructive) { store.favorites.clearTitles() }
                 Button("取消", role: .cancel) {}

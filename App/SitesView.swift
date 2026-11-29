@@ -1162,7 +1162,7 @@ struct SiteView: View {
     /// The Bilibili login this page loaded with; signing in or out reloads it with the account's lists.
     @State private var bilibiliLogin = BilibiliAccount.load().cookie
     private var initialLoading: Bool { browser.videos.isEmpty && browser.error == nil && (browser.busy || !browser.loaded) }
-    private var client: CatalogClient { CatalogClient(site: site, origin: origin, jarURL: jarURL) }
+    private var client: CatalogClient { CatalogClient(site: site, origin: origin, jarURL: jarURL, subscriptionDate: store.subscription?.importedAt) }
     @State private var requestTask: Task<Void, Never>?
     #if os(iOS)
     @State private var landscapePosters = false
@@ -1221,7 +1221,11 @@ struct SiteView: View {
             .onAppear { landscapePosters = UserDefaults.standard.bool(forKey: posterStyleKey) }
             .sheet(isPresented: $showsSiteActions) {
                 LocalSiteActionsSheet(site: site, origin: origin) {
-                    startRequest { await browser.load(browser.request, client: client); await browser.loadCategories(client: client) }
+                    startRequest {
+                        let request = browser.request
+                        await browser.load(request, client: client, refresh: true)
+                        if request != .home { await browser.loadCategories(client: client, refresh: true) }
+                    }
                     showsSiteActions = false
                 }
                 .environment(store)
@@ -1452,7 +1456,7 @@ struct SiteView: View {
                 title: L10n.text("Unable to load this source"),
                 message: L10n.text("Try again, or choose another source to keep watching."),
                 details: error,
-                retry: { startRequest { await browser.load(browser.request, client: client) } },
+                retry: { startRequest { await browser.load(browser.request, client: client, refresh: true) } },
                 goBack: { dismiss() },
                 busy: browser.busy
             )
@@ -2741,7 +2745,7 @@ struct VideoDetailView: View {
     /// TMDB's backdrop banner once its picture is in, the source's cover and title until then.
     @ViewBuilder private var tmdbHero: some View {
         if let details = tmdb.details, let backdrop = details.backdrop, backdrop == loadedBackdrop {
-            let banner = TMDBBanner(details: details, backdrop: backdrop, unmatched: tmdb.answer?.unmatched ?? "") { playControl }
+            let banner = TMDBBanner(details: details, backdrop: backdrop, unmatched: tmdb.answer?.unmatched ?? "") { playControl() }
             banner.frame(height: bannerHeight).transition(.opacity)
         } else {
             hero.transition(.opacity)
@@ -2869,7 +2873,7 @@ struct VideoDetailView: View {
         .episode(FavoriteEpisode(video: FavoriteVideo(origin: client.origin, site: client.site, video: currentVideo()), episodeFlag: episode.flag, episodeName: episode.name, episodeID: episode.id))
     }
 
-    @ViewBuilder private var playControl: some View {
+    @ViewBuilder private func playControl(viewportHeight: CGFloat = 0) -> some View {
         if let detail {
             // The episode watched last, or the next one once it is finished, so Play continues the video instead of
             // starting the line again (#593).
@@ -2877,11 +2881,14 @@ struct VideoDetailView: View {
                                                     selectedEpisode: selectedEpisode, history: watchHistories)
             if let first = selection.episode {
                 #if os(iOS)
+                let headerShift = viewportHeight * 0.01
+                let buttonGrowth = selection.readingProgress == nil && selection.canResume ? headerShift : 0
                 DetailPlaybackControls(selection: selection, busy: busy, loadingMode: loadingMode,
-                                       showsBeginningButton: false) { mode in
+                                       showsBeginningButton: false, extraButtonHeight: buttonGrowth) { mode in
                     selectedEpisode = first
                     requestPlayback(first, mode: mode)
                 }
+                .padding(.bottom, viewportHeight * 0.05 - headerShift - buttonGrowth)
                 #else
                 let continues = first == watchHistory?.continuation(in: activeEpisodes)
                 ViewThatFits(in: .horizontal) {
@@ -2982,7 +2989,7 @@ struct VideoDetailView: View {
     /// titles TMDB doesn't have.
     private var hero: some View {
         PosterBanner(poster: video.poster, headers: video.posterHeaders, title: video.name, subtitle: video.remarks,
-                     aspect: $artAspect) { playControl }
+                     aspect: $artAspect) { playControl() }
             .frame(height: bannerHeight)
     }
     #if !os(iOS)
@@ -3011,7 +3018,7 @@ struct VideoDetailView: View {
                                 Text(facts).font(.subheadline).foregroundStyle(.secondary).transition(.opacity)
                             }
                             Spacer(minLength: 0)
-                            playControl
+                            playControl()
                         }
                     }
                     Spacer(minLength: 0)
@@ -3066,16 +3073,16 @@ struct VideoDetailView: View {
                                     VStack(alignment: .leading, spacing: 24) {
                                         VStack(alignment: .leading, spacing: 12) {
                                             if showsPlaybackRow {
-                                                mobilePlayControl(in: geometry.size).centeredCatalogPlaybackRow(in: width)
+                                                playControl(viewportHeight: geometry.size.height).centeredCatalogPlaybackRow(in: width)
                                             }
                                             episodePanel
                                         }
-                                        tmdbExtras
-                                    }.detailReadableContent()
+                                        tmdbExtras.detailReadableContent()
+                                    }
                                 } else if let error { errorCard(error).padding(.top, 12) }
                                 else { DetailSkeleton() }
                             }
-                            .padding(.top, geometry.size.height * 0.20)
+                            .padding(.top, geometry.size.height * (detail?.episodes.isEmpty == false ? 0.21 : 0.20))
                             .padding(.horizontal, 20).padding(.bottom, 40)
                             .onGeometryChange(for: CGFloat.self) { [reduceArtworkMotion] position in
                                 reduceArtworkMotion ? 0 : -position.frame(in: .named("catalog.source.detail.scroll")).minY
@@ -3089,10 +3096,6 @@ struct VideoDetailView: View {
         .foregroundStyle(Color.white)
         .environment(\.colorScheme, .dark)
         .ignoresSafeArea(edges: .top)
-    }
-
-    private func mobilePlayControl(in viewport: CGSize) -> some View {
-        playControl.padding(.bottom, detail?.episodes.isEmpty == false ? viewport.height * 0.05 : 0)
     }
 
     private func mobileDetailHeader(size: CGSize, showsPlaybackRow: Bool) -> some View {
@@ -3116,7 +3119,7 @@ struct VideoDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.top, CatalogDetailLayout.identityTopInset(in: size))
                 } else {
-                    CatalogDetailHero(size: size) { identity } actions: { mobilePlayControl(in: size) }
+                    CatalogDetailHero(size: size) { identity } actions: { playControl(viewportHeight: size.height) }
                 }
                 playbackBanner
                 if tmdb.phase == .ambiguous || tmdb.phase == .failed || tmdb.phase == .looking { tmdbStatus }
@@ -3290,6 +3293,7 @@ struct VideoDetailView: View {
                 }.fixedSize(horizontal: true, vertical: false)
                 CatalogEpisodeHeader(count: items.count, sources: mobileFlagPicker,
                                      detailTools: mobileDetailTools, episodeTools: episodeTools)
+                    .detailReadableContent()
                 if tmdb.phase == .looking {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
@@ -3315,6 +3319,7 @@ struct VideoDetailView: View {
                         }
                     }.padding(.horizontal, 20).padding(.vertical, 2)
                 }
+                .coordinateSpace(name: LocalCatalogDetailEpisodeCard.railSpace)
                 .onAppear {
                     if let id = selection.episode?.id, visible.contains(where: { $0.id == id }) { rail.scrollTo(id, anchor: .center) }
                 }
@@ -3335,6 +3340,7 @@ struct VideoDetailView: View {
             LocalCatalogDetailEpisodeCard(value: value, video: displayVideo,
                                           backdrop: tmdb.details?.backdrop,
                                           loading: loadingEpisode == episode.id,
+                                          railWidth: containerWidth,
                                           width: CatalogDetailLayout.cardWidth(in: containerWidth),
                                           selected: selection.episode?.id == episode.id,
                                           progress: history?.progress,

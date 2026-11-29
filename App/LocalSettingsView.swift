@@ -9,8 +9,6 @@ struct LocalSettingsView: View {
     @AppStorage("danmakuEnabled") private var danmaku = true
     @AppStorage(LocalMediaBadgeStore.enabledKey) private var badges = true
     @AppStorage("local.hlsAdClean") private var adClean = true
-    @AppStorage("local.videoCache.enabled") private var cache = true
-    @AppStorage("local.videoCache.sizeGB") private var cacheSize = 1
     var body: some View {
         WithPerceptionTracking {
             ScrollView {
@@ -35,7 +33,7 @@ struct LocalSettingsView: View {
                     }
                     LocalSettingsMenuSection(title: "数据与维护") {
                         LocalSettingsMenuRow(symbol: "heart", title: "收藏", detail: "收藏内容") { FavoritesView() }
-                        LocalSettingsMenuRow(symbol: "internaldrive", title: "视频缓存", detail: cache ? "\(cacheSize) GB" : "已关闭") { LocalCacheSettingsView() }
+                        LocalSettingsMenuRow(symbol: "internaldrive", title: "缓存管理", detail: "首页、源与视频") { LocalCacheSettingsView() }
                         LocalSettingsMenuRow(symbol: "archivebox", title: "备份迁移", detail: "导出与恢复") { LocalBackupSettingsView() }
                         LocalSettingsMenuRow(symbol: "doc.plaintext", title: "诊断", detail: "查看诊断日志") { DiagnosticsView() }
                         LocalSettingsMenuRow(symbol: "info.circle", title: "关于", detail: "版本与开源许可", last: true) { LocalAboutView() }

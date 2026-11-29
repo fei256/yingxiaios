@@ -64,14 +64,23 @@ public final class AetherPlayback: NSObject {
         return source.width > 0 ? source : engine.currentAVPlayerItem?.presentationSize ?? .zero
     }
     public var decoder: String { engine.activeVideoDecoder ?? engine.videoRoute.rawValue }
+    public var hardwareDecoding: Bool? {
+        guard let label = engine.activeVideoDecoder else { return nil }
+        if label.hasSuffix("(HW)") { return true }
+        if label.hasSuffix("(SW)") { return false }
+        return nil
+    }
+    public var videoBitrate: Double? { engine.sourceVideoBitrate > 0 ? Double(engine.sourceVideoBitrate) : nil }
     public var audioTracks: [Track] { engine.audioTracks.map(Track.init) }
     public var subtitleTracks: [Track] { engine.subtitleTracks.map(Track.init) }
     public var activeAudio: Int? { engine.activeAudioTrackIndex }
     public var chapters: [(id: Int, title: String, start: Double, end: Double)] {
         engine.mediaChapters.map { ($0.id, $0.name, $0.startSeconds, $0.startSeconds + $0.durationSeconds) }
     }
-    public private(set) var frameRate: Double?
-    public private(set) var videoCodec: String?
+    public var frameRate: Double? { engine.sourceVideoFrameRate ?? probeFrameRate }
+    public var videoCodec: String? { engine.sourceVideoCodecName ?? probeCodec }
+    private var probeFrameRate: Double?
+    private var probeCodec: String?
 
     public static func make() throws -> AetherPlayback { try AetherPlayback(engine: AetherEngine()) }
 
@@ -94,8 +103,8 @@ public final class AetherPlayback: NSObject {
             throw CancellationError()
         }
         try Task.checkCancellation()
-        frameRate = probe?.videoFrameRate
-        videoCodec = probe?.videoCodecName
+        probeFrameRate = probe?.videoFrameRate
+        probeCodec = probe?.videoCodecName
         let ksCodecs = ["avs2", "avs3", "av3a", "libtvav3a", "libdavs2", "libuavs3d"]
         if ksCodecs.contains(videoCodec?.lowercased() ?? "") || engine.audioTracks.contains(where: { ksCodecs.contains($0.codec.lowercased()) }) {
             throw NSError(domain: "YingxiaAether", code: 1, userInfo: [NSLocalizedDescriptionKey: "此片源需要映匣的定制解码器"])

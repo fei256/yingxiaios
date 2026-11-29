@@ -1341,6 +1341,7 @@ struct RecommendationsView: View {
     @AppStorage("recommendationSource") private var sourceKey = ""
     @State private var revision = 0
     @State private var forceRefresh = false
+    @State private var lastCategoryRefresh = 0
     @State private var choosingSource = false
     /// A source's page opened from its long-press menu, outside a stack that takes `openRoute`.
     @State private var openedSource: Route?
@@ -1364,6 +1365,9 @@ struct RecommendationsView: View {
     private var site: Site? {
         sites.first(where: { $0.key == sourceKey })
             ?? sites.first(where: { !SourceHealth.shared.paused($0, origin: config.origin) }) ?? sites.first
+    }
+    private func catalogClient(for site: Site) -> CatalogClient {
+        CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL, subscriptionDate: config.importedAt)
     }
     private var requestID: String { "\(config.origin)|\(config.importedAt)|\(site?.key ?? "")|\(revision)|\(model.resetRevision)" }
     private var categoryRequestID: String { "\(requestID)|\(model.site?.key ?? "")|\(category ?? "")|" + categoryFilters.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&") }
@@ -1602,7 +1606,7 @@ struct RecommendationsView: View {
                                 case .detail(let video):
                                     RouteLink {
                                         WithPerceptionTracking {
-                                            CatalogDestination(video: video, client: CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL))
+                                            CatalogDestination(video: video, client: catalogClient(for: loadedSite))
                                         }
                                     } label: { WithPerceptionTracking { PosterCard(recommendation: item) } }.cardButton()
                                 }
@@ -1632,7 +1636,7 @@ struct RecommendationsView: View {
                 // a cached home opens below: that home has no posters, so the page would say it has none.
                 if categorySite != requested { category = nil; categorySite = requested }
                 let refresh = forceRefresh; forceRefresh = false
-                await model.load(client: CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL), subscriptionDate: config.importedAt, force: refresh)
+                await model.load(client: catalogClient(for: site), subscriptionDate: config.importedAt, force: refresh)
                 guard !Task.isCancelled, site.key == requested else { return }
                 // A source whose home names only categories (list sites) opens its first one.
                 if category == nil, !model.busy, model.error == nil, model.items.isEmpty, let first = model.categories.first {
@@ -1644,8 +1648,10 @@ struct RecommendationsView: View {
                 // the selected source, category and filters stayed the same throughout the reset.
                 // The rows load their own categories.
                 guard !rails, let category, let loadedSite = model.site, loadedSite.key == site?.key else { return }
+                let refresh = revision > 0 && lastCategoryRefresh != revision
+                lastCategoryRefresh = revision
                 await browser.load(.list(category: category, query: "", page: 1, filters: categoryFilters),
-                                   client: CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL))
+                                   client: catalogClient(for: loadedSite), refresh: refresh)
             }
             .onDisappear { browser.cancel() }
             .appNavigationDestination(item: $openedSource) { route in
@@ -1676,7 +1682,7 @@ struct RecommendationsView: View {
                 // under the remote moved the page.
                 .task(id: "\(model.site?.key ?? "")|" + model.categories.prefix(4).map(\.id).joined(separator: ",")) {
                     guard let loadedSite = model.site else { return }
-                    let client = CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL)
+                    let client = catalogClient(for: loadedSite)
                     for item in model.categories.prefix(4) { WatchNowRows.shared.load(category: item.id, client: client) }
                 }
                 if let error = model.error {
@@ -1687,7 +1693,7 @@ struct RecommendationsView: View {
                     .padding(.horizontal, DiscoverLayout.gutter)
                 }
                 if let loadedSite = model.site, !model.busy || !model.items.isEmpty {
-                    let client = CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL)
+                    let client = catalogClient(for: loadedSite)
                     let page = sitePage(loadedSite)
                     if !model.items.isEmpty {
                         WatchNowTVRow(seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.height, route: page)) {
@@ -1751,7 +1757,7 @@ struct RecommendationsView: View {
             // Every category row starts loading with the heading, not when it scrolls on screen.
             .task(id: "\(model.site?.key ?? "")|" + model.categories.prefix(4).map(\.id).joined(separator: ",")) {
                 guard let loadedSite = model.site else { return }
-                let client = CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL)
+                let client = catalogClient(for: loadedSite)
                 for item in model.categories.prefix(4) { WatchNowRows.shared.load(category: item.id, client: client) }
             }
             if let error = model.error {
@@ -1762,7 +1768,7 @@ struct RecommendationsView: View {
                 .padding(.horizontal, DiscoverLayout.gutter)
             }
             if let loadedSite = model.site, !model.busy || !model.items.isEmpty {
-                let client = CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL)
+                let client = catalogClient(for: loadedSite)
                 let page = sitePage(loadedSite)
                 if !model.items.isEmpty {
                     WatchNowPhoneRow {
@@ -1828,12 +1834,12 @@ struct RecommendationsView: View {
     }
 
     @ViewBuilder private func categoryContent(_ loadedSite: Site) -> some View {
-        let client = CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL)
+        let client = catalogClient(for: loadedSite)
         let isIndex = (loadedSite.raw["indexs"]?.int ?? 0) == 1
         if browser.busy && browser.videos.isEmpty { PosterSkeletonGrid() }
         if let error = browser.error {
             Text(error).foregroundStyle(.secondary)
-            Button(L10n.text("Retry")) { Task { await browser.load(browser.request, client: client) } }
+            Button(L10n.text("Retry")) { Task { await browser.load(browser.request, client: client, refresh: true) } }
         }
         if !browser.videos.isEmpty {
             if isIndex {

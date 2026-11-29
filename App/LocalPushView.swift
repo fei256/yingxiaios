@@ -68,7 +68,10 @@ struct LocalPushView: View {
                     if let error = localError ?? model.error { Text(error).foregroundStyle(.red) }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .localSettingsCanvas()
             .navigationTitle("推送")
+            .toolbarBackground(.hidden, for: .navigationBar)
             .onAppear {
                 guard !prepared else { return }; prepared = true
                 input = initialInput; title = initialTitle

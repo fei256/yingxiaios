@@ -69,6 +69,7 @@ public struct LocalBackupArchive: Codable, Sendable {
     public static func isAllowedSetting(_ key: String) -> Bool {
         let names: Set<String> = ["showsPlaybackInfo", "downloadsSimultaneous", SubscriptionUpdateFrequency.enabledKey, SubscriptionUpdateFrequency.frequencyKey, "local.appearance", "local.home.defaultDestination", "local.home.continueWatching",
             "local.library.historyLayout", "local.library.favoritesLayout", "local.videoCache.enabled", "local.videoCache.sizeGB",
+            MobileMediaServices.retentionKey, BrowsingCache.home.preferenceKey, BrowsingCache.sources.preferenceKey,
             "local.playback.prefetchNext", "local.hlsAdClean", "autoPlayNextEpisode", "subtitleStyle",
             "danmakuEnabled", "danmakuAutoMatch", "danmakuBuiltinEnabled", "danmakuFontSize", "danmakuOpacity", "danmakuArea",
             "danmakuFontFamily", "danmakuFontWeight", "danmakuLineSpacing", "danmakuDelay", "danmakuSpeed", "danmakuMaxRows",

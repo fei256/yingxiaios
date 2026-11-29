@@ -3,6 +3,8 @@ import Foundation
 /// Native UI facade for local MacCat protocol services hosted by the app's embedded Node.
 public enum MobileMediaServices {
     public static let videoCacheChanged = Notification.Name("yingxia.video-cache.changed")
+    public static let retentionKey = "local.videoCache.retentionHours"
+    public static let defaultRetentionHours = 12
     public struct VideoCacheSummary: Sendable {
         public let bytes: Int
         public let hits: Int
@@ -32,7 +34,8 @@ public enum MobileMediaServices {
 
     /// Native inputs retain their exact source URLs and independent headers.
     /// Optional byte-cache transports are mapped below the demuxer, not MPD.
-    public static func preparePlayable(_ channel: Channel, cacheEnabled: Bool, sizeGB: Int, adClean: Bool, isLive: Bool) async throws -> PreparedPlaybackMedia {
+    public static func preparePlayable(_ channel: Channel, cacheEnabled: Bool, sizeGB: Int, adClean: Bool, isLive: Bool,
+                                       quality: Int? = nil) async throws -> PreparedPlaybackMedia {
         var url = channel.url, headers = channel.headers
         var descriptor = channel.playback ?? PlaybackDescriptor(format: url.pathExtension)
         if let files = DashStreams.files(for: url), let video = files.video.first {
@@ -67,6 +70,9 @@ public enum MobileMediaServices {
             "headers": .object(headers.mapValues(JSONValue.string)), "format": .string(hls ? "m3u8" : dash ? "mpd" : descriptor.format),
             "enabled": .bool(cacheEnabled && !isLive), "sizeGB": .number(Double(max(1, min(4, sizeGB)))),
             "isLive": .bool(isLive), "adClean": .bool(adClean), "nativeTracks": .bool(true)]
+        params["retentionHours"] = .number(Double(UserDefaults.standard.object(forKey: retentionKey) as? Int ?? defaultRetentionHours))
+        if let context = channel.historyContext { params["episodeIdentity"] = .string(context.historyIdentity) }
+        if let quality { params["quality"] = .number(Double(quality)) }
         if let audio = descriptor.audioURL {
             params["audioUrl"] = .string(audio.absoluteString)
             params["audioHeaders"] = .object((descriptor.audioHeaders.isEmpty ? headers : descriptor.audioHeaders).mapValues(JSONValue.string))
@@ -99,9 +105,10 @@ public enum MobileMediaServices {
         guard let ownerID else { return }
         _ = try? await call("playback.release", ["id": .string(ownerID)])
     }
-    public static func configureVideoCache(enabled: Bool, sizeGB: Int) async throws {
+    public static func configureVideoCache(enabled: Bool, sizeGB: Int,
+                                          retentionHours: Int = MobileMediaServices.defaultRetentionHours) async throws {
         try await configure(["videoCache": .object(["enabled": .bool(enabled),
-            "sizeGB": .number(Double(max(1, min(4, sizeGB))))])])
+            "sizeGB": .number(Double(max(1, min(4, sizeGB)))), "retentionHours": .number(Double(retentionHours))])])
         await MainActor.run {
             NotificationCenter.default.post(name: videoCacheChanged, object: nil, userInfo: ["enabled": enabled])
         }

@@ -11,6 +11,145 @@ import { MobileServices } from '../../Runtime/NodeHost/mobile-services.mjs';
 
 const blockBytes = 1024;
 
+async function resumeFixture(t, etag) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yingxia-resume-cache-'));
+  const source = { media: Buffer.alloc(13 * blockBytes, 71), etag, requests: [] };
+  let service;
+  const server = createServer((request, response) => {
+    if (!request.url.startsWith('/origin.mp4')) {
+      void service.handle(request, response).catch(() => response.destroy()); return;
+    }
+    const total = source.media.length, range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range || '');
+    const start = Number(range?.[1] || 0), end = range?.[2] ? Math.min(Number(range[2]), total - 1) : total - 1;
+    source.requests.push({ start, end, method: request.method });
+    const headers = { 'Content-Type': 'video/mp4', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes' };
+    if (source.etag) headers.ETag = source.etag;
+    if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
+    response.writeHead(range ? 206 : 200, headers).end(request.method === 'HEAD' ? undefined : source.media.subarray(start, end + 1));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  async function restart() {
+    if (service) await service.close();
+    service = new MobileServices(directory, base);
+    service.cache.blockBytes = blockBytes;
+    await service.cache.ready;
+  }
+  await restart();
+  t.after(async () => {
+    await service.close();
+    server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+    assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(directory).startsWith('yingxia-resume-cache-'));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const call = (method, params) => service.call(method, params);
+  const prepare = (id, options = {}) => call('playback.prepare', { id, url: base + '/origin.mp4?sig=1',
+    format: 'mp4', nativeTracks: true, enabled: true, sizeGB: 1, retentionHours: 12, episodeIdentity: 'series/line/episode', ...options });
+  async function read(media, start = 0) {
+    const result = await fetch(media.cacheUrl, { headers: { Range: `bytes=${start}-` } });
+    assert.equal(result.status, 206);
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), source.media.subarray(start));
+    if (start === 0) await waitFor(() => service.cache.statistics(media.ownerID)?.complete, 'disk cache should report completion');
+  }
+  return { source, base, call, prepare, read, restart, get cache() { return service.cache; },
+    release: id => call('playback.release', { id }) };
+}
+
+test('completed movie survives leaving playback and restarting the media host; resume seeks locally', async t => {
+  const app = await resumeFixture(t, '"v1"');
+  const first = await app.prepare('first');
+  await app.read(first);
+  assert.equal((await app.call('playback.cache.stats', { id: 'first' })).complete, true);
+  await app.release('first');
+  assert.equal((await fetch(first.cacheUrl)).status, 404);
+  assert.equal((await app.call('playback.cache.stats', {})).bytes, app.source.media.length);
+  const before = app.source.requests.length;
+  await app.restart();
+  const next = await app.prepare('next'); assert.notEqual(next.cacheUrl, first.cacheUrl);
+  assert.equal((await fetch(next.cacheUrl, { method: 'HEAD' })).status, 200);
+  await app.read(next, 6500);
+  assert.equal(app.source.requests.length, before);
+  assert.ok((await app.call('playback.cache.stats', { id: 'next' })).hits >= app.source.media.length - 6500);
+});
+
+test('fresh playback URLs validate saved bytes and changed content falls back to the source', async t => {
+  for (const etag of [undefined, '"film-v1"']) {
+    const app = await resumeFixture(t, etag);
+    await app.read(await app.prepare('initial')); await app.release('initial');
+    app.source.requests.length = 0;
+    await app.read(await app.prepare('signed', { url: app.base + '/origin.mp4?sig=2' }), 5500);
+    assert.equal(app.source.requests.length, etag ? 1 : 3);
+    assert.ok(app.source.requests.every(({ start, end }) => end - start + 1 <= 1024));
+    await app.release('signed');
+    app.source.media.fill(18); if (etag) app.source.etag = '"film-v2"';
+    await app.read(await app.prepare('changed', { url: app.base + '/origin.mp4?sig=3' }));
+    assert.ok(app.source.requests.some(({ start, end }) => start === 0 && end === app.source.media.length - 1));
+  }
+});
+
+test('expiry, manual clearing, cache-off and release-only retention discard completed movies', async t => {
+  for (const mode of ['expired', 'clear', 'disabled', 'on-exit']) {
+    const app = await resumeFixture(t);
+    const media = await app.prepare('playing', mode === 'on-exit' ? { retentionHours: 0 } : {});
+    await app.read(media); await app.release('playing');
+    if (mode === 'expired') for (const saved of app.cache.completed.entries.values()) saved.saved -= 13 * 3600000;
+    if (mode === 'clear') await app.call('playback.cache.clear', {});
+    if (mode === 'disabled') await app.call('settings.set', { videoCache: { enabled: false, sizeGB: 1 } });
+    assert.equal((await app.call('playback.cache.stats', {})).bytes, 0, mode);
+    await app.restart();
+    const before = app.source.requests.length;
+    await app.read(await app.prepare('again'));
+    assert.ok(app.source.requests.length > before, mode);
+  }
+});
+
+test('accounts, routes and quality variants never acquire one another’s saved files', async t => {
+  const app = await resumeFixture(t);
+  for (const [index, variation] of [{}, { quality: 80 }, { headers: { Authorization: 'Bearer second-account' } },
+    { episodeIdentity: 'series/different-line/episode' }].entries()) {
+    app.source.media.fill(index + 1);
+    const before = app.source.requests.length;
+    await app.read(await app.prepare('film', variation)); await app.release('film');
+    assert.ok(app.source.requests.length > before);
+  }
+});
+
+test('retained files share the video quota and incomplete files are released', async t => {
+  const app = await resumeFixture(t);
+  const partial = await app.prepare('partial');
+  const prefix = await fetch(partial.cacheUrl, { headers: { Range: 'bytes=0-1023' } });
+  assert.equal((await prefix.arrayBuffer()).byteLength, 1024);
+  await waitFor(() => app.cache.statistics('partial').cachedMediaBytes === 1024, 'prefix acquired');
+  assert.equal(app.cache.statistics('partial').complete, false);
+  await app.release('partial');
+  assert.equal((await app.call('playback.cache.stats', {})).bytes, 0);
+
+  await app.read(await app.prepare('first')); await app.release('first');
+  const second = await app.prepare('second', { episodeIdentity: 'another episode' });
+  app.cache.videoMaxBytes = app.source.media.length;
+  await app.read(second); await app.release('second');
+  assert.equal((await app.call('playback.cache.stats', {})).bytes, app.source.media.length);
+  const before = app.source.requests.length;
+  await app.read(await app.prepare('revisit-first'));
+  assert.ok(app.source.requests.length > before, 'the older movie was evicted');
+});
+
+test('a missing saved block falls back to playback, and clearing during release leaves no saved entry', async t => {
+  const app = await resumeFixture(t);
+  await app.read(await app.prepare('first')); await app.release('first');
+  const [[key, entry]] = app.cache.completed.entries;
+  const [start, length] = entry.blocks[0];
+  await fs.unlink(path.join(app.cache.completed.root, key, `${start}-${length}`));
+  const before = app.source.requests.length;
+  await app.read(await app.prepare('replacement'));
+  assert.ok(app.source.requests.length > before, 'incomplete directory could not satisfy the resume');
+  await Promise.all([app.release('replacement'), app.call('playback.cache.clear', {})]);
+  assert.equal((await app.call('playback.cache.stats', {})).bytes, 0);
+  await app.restart();
+  assert.equal((await app.call('playback.cache.stats', {})).bytes, 0);
+});
+
 async function fixture(t, { length = 10 * blockBytes, request: responder } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yingxia-playback-cache-'));
   const requests = [];

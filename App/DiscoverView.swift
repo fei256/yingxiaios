@@ -13,9 +13,12 @@ import TVCore
     private(set) var featured: [TMDBCatalog.Item] = []
     private var featuredSource: TMDBCatalog.Feed?
     private var refreshedAt: [TMDBCatalog.Feed: Date] = [:]
-    /// Douban's hot lists, only fetched while their section is shown. A list that fails is just left out.
+    /// Douban's visible hot lists keep their last successful snapshot during a refresh.
     private(set) var douban: [DoubanCatalog.Feed: [DoubanCatalog.Item]] = [:]
-    private var doubanLoading = false
+    private var doubanGeneration = UUID()
+    private var doubanDates: [DoubanCatalog.Feed: Date] = [:]
+    private var doubanCacheRevision = BrowsingCache.home.revision
+    private var homeCacheRevision = BrowsingCache.home.revision
     private var loadGeneration = UUID()
     private var loadTask: Task<Void, Never>?
     private var carouselLoading = false
@@ -25,20 +28,12 @@ import TVCore
     static let feeds: [TMDBCatalog.Feed] = [.featured, .trending, .nowPlaying, .onTheAir, .variety, .chinese, .animation, .topMovies, .topTelevision, .family, .kids, .netflix, .disney, .appleTV, .hbo, .warner, .universal, .paramount, .sony]
     func items(_ feed: TMDBCatalog.Feed) -> [TMDBCatalog.Item] { pages[feed]?.items ?? [] }
 
-    init() {
-        if let page = TMDBCatalog.cachedFeatured() {
-            pages[.featured] = page
-            featured = Array(page.items.filter { $0.poster != nil }.prefix(10))
-            featuredSource = .featured
-            refreshedAt[.featured] = page.fetchedAt
-        }
-    }
-
     func load(sections: Set<DiscoverSection>, refresh: Bool = false, now: Date = Date()) async {
         guard !Task.isCancelled else { return }
         let identity = TMDBServiceSettings.identity + "|" + TMDBMatch.language
-        let changedService = identity != serviceIdentity
-        if identity != serviceIdentity {
+        let changedService = identity != serviceIdentity || homeCacheRevision != BrowsingCache.home.revision
+        if changedService {
+            homeCacheRevision = BrowsingCache.home.revision
             serviceIdentity = identity
             pages = [:]; collections = nil; calendar = [:]; failures = []
             featured = []; featuredSource = nil; refreshedAt = [:]
@@ -60,19 +55,48 @@ import TVCore
         loadGeneration = generation
         loading = true
         carouselLoading = carousel.isSubset(of: Set(pending))
-        let previouslyLoaded = Set(refreshedAt.keys)
+        let cache = BrowsingCache.home, ticket = cache.ticket()
+        let language = TMDBMatch.language
+        let missing = pending.filter { pages[$0] == nil }
         let task = Task {
             defer { if loadGeneration == generation { loading = false; carouselLoading = false } }
+            let saved = await Task.detached {
+                var result: [TMDBCatalog.Feed: TMDBCatalog.Page] = [:]
+                for feed in missing {
+                    if feed == .featured { result[feed] = TMDBCatalog.cachedFeatured(language: language) }
+                    else if let snapshot = cache.read(TMDBCatalog.Page.self, key: "tmdb|\(identity)|\(feed.rawValue)") {
+                        var page = snapshot.value
+                        page.fetchedAt = snapshot.date
+                        result[feed] = page
+                    }
+                }
+                return result
+            }.value
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+            for (feed, page) in saved {
+                pages[feed] = page; refreshedAt[feed] = page.fetchedAt
+                if feed == .featured { featured = page.items; featuredSource = .featured }
+            }
+            let expiredAfterRestore = Set(pending.filter { now.timeIntervalSince(refreshedAt[$0] ?? .distantPast) >= 900 })
+            let previouslyLoaded = Set(refreshedAt.keys)
+            let requests = pending.filter { refresh || carousel.contains($0) || pages[$0] == nil || expiredAfterRestore.contains($0) }
             var received: [TMDBCatalog.Feed: TMDBCatalog.Page] = [:]
             var answered = Set<TMDBCatalog.Feed>()
             async let metadata = needsMetadata ? (try? TMDBCatalog.collections()) : nil
             async let anime = needsAnime ? (try? TMDBCalendar.week(.anime)) : nil
             async let series = needsSeries ? (try? TMDBCalendar.week(.tv)) : nil
             await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
-                var remaining = pending.makeIterator()
+                var remaining = requests.makeIterator()
                 func enqueue(_ feed: TMDBCatalog.Feed) {
-                    let reload = refresh || carousel.contains(feed) || (previouslyLoaded.contains(feed) && expired.contains(feed))
-                    group.addTask { (feed, try? await TMDBCatalog.page(feed, refresh: reload)) }
+                    let reload = refresh || carousel.contains(feed) || (previouslyLoaded.contains(feed) && expiredAfterRestore.contains(feed))
+                    group.addTask {
+                        let page = try? await TMDBCatalog.page(feed, language: language, refresh: reload)
+                        if feed != .featured, let page, !page.items.isEmpty,
+                           TMDBServiceSettings.identity + "|" + language == identity {
+                            cache.save(page, key: "tmdb|\(identity)|\(feed.rawValue)", ticket: ticket)
+                        }
+                        return (feed, page)
+                    }
                 }
                 for _ in 0..<3 { if let feed = remaining.next() { enqueue(feed) } }
                 for await (feed, page) in group {
@@ -80,7 +104,7 @@ import TVCore
                     if let next = remaining.next() { enqueue(next) }
                     answered.insert(feed)
                     if carouselLoading && carousel.isSubset(of: answered) { carouselLoading = false }
-                    if let page {
+                    if let page, !page.items.isEmpty || pages[feed]?.items.isEmpty != false {
                         // Fetch time is bookkeeping, not visible content. Publishing an
                         // identical page needlessly invalidates the entire Home view.
                         if pages[feed]?.items != page.items || pages[feed]?.page != page.page || pages[feed]?.totalPages != page.totalPages {
@@ -128,21 +152,35 @@ import TVCore
     }
 
     func loadDouban(refresh: Bool = false) async {
-        guard !doubanLoading else { return }
-        doubanLoading = true
-        defer { doubanLoading = false }
-        let pending = DoubanCatalog.Feed.allCases.filter { refresh || douban[$0] == nil }
+        let cache = BrowsingCache.home, ticket = cache.ticket(), generation = UUID()
+        doubanGeneration = generation
+        if doubanCacheRevision != cache.revision {
+            douban = [:]; doubanDates = [:]; doubanCacheRevision = cache.revision
+        }
+        let missing = DoubanCatalog.Feed.allCases.filter { douban[$0] == nil }
+        let saved = await Task.detached {
+            missing.compactMap { feed in
+                cache.read([DoubanCatalog.Item].self, key: "douban|" + feed.rawValue).map { (feed, $0) }
+            }
+        }.value
+        guard !Task.isCancelled, generation == doubanGeneration else { return }
+        for (feed, snapshot) in saved { douban[feed] = snapshot.value; doubanDates[feed] = snapshot.date }
+        let pending = DoubanCatalog.Feed.allCases.filter { refresh || Date().timeIntervalSince(doubanDates[$0] ?? .distantPast) >= 900 }
         await withTaskGroup(of: (DoubanCatalog.Feed, [DoubanCatalog.Item]?).self) { group in
             for feed in pending {
+                let reload = refresh || doubanDates[feed] != nil
                 group.addTask {
-                    do { return (feed, try await DoubanCatalog.items(feed)) } catch {
+                    do { return (feed, try await DoubanCatalog.items(feed, refresh: reload)) } catch {
                         if !(error is CancellationError) { Diagnostics.shared.record(.warning, "douban", "list=\(feed.rawValue) failed=\(String(reflecting: error))") }
                         return (feed, nil)
                     }
                 }
             }
-            for await (feed, items) in group where !Task.isCancelled {
-                if let items, !items.isEmpty { douban[feed] = items }
+            for await (feed, items) in group where !Task.isCancelled && generation == doubanGeneration {
+                if let items, !items.isEmpty {
+                    douban[feed] = items; doubanDates[feed] = Date()
+                    await Task.detached { cache.save(items, key: "douban|" + feed.rawValue, ticket: ticket) }.value
+                }
             }
         }
     }
@@ -150,9 +188,11 @@ import TVCore
 
 /// Catalog shelves share 17 pt gutters on iOS and a wider landscape rail for weekly trends.
 struct DiscoverView: View {
+    private static let shelfSpacing: CGFloat = 30
     @Environment(Store.self) private var store
     #if os(iOS)
     @Environment(\.isLocalPageActive) private var localPageActive
+    @Environment(\.localDockInset) private var dockInset
     #endif
     @State private var model: DiscoverModel
     @State private var heroState: DiscoverHeroState
@@ -183,11 +223,13 @@ struct DiscoverView: View {
     private func catalogGrid(heroShown: Bool) -> some View {
         GeometryReader { proxy in
             WithPerceptionTracking {
-                let heroHeight = DiscoverLayout.heroHeight(proxy.size.width)
+                let artworkHeight = DiscoverLayout.heroHeight(proxy.size.width)
                 #if os(iOS)
-                let carouselHeight = min(heroHeight, max(260, proxy.size.height * 0.48))
+                let heroHeight = max(artworkHeight, proxy.size.height - dockInset)
+                let carouselHeight = min(artworkHeight, max(260, proxy.size.height * 0.48))
                 let loadingHeight = carouselHeight
                 #else
+                let heroHeight = artworkHeight
                 let carouselHeight = heroHeight
                 let loadingHeight = min(proxy.size.width * 1.5, 660)
                 #endif
@@ -204,16 +246,13 @@ struct DiscoverView: View {
                             let loadingFeatured = featured.isEmpty && model.loading
                             let hasFailures = !model.failures.isEmpty || model.collectionsFailed
                             let emptyCatalog = !model.loading && model.pages.values.allSatisfy { $0.items.isEmpty }
-                            LazyVStack(alignment: .leading, spacing: 30) {
+                            LazyVStack(alignment: .leading, spacing: Self.shelfSpacing) {
                                 if loadingFeatured {
                                     ProgressView().frame(maxWidth: .infinity).frame(height: heroShown ? loadingHeight : 160)
                                 }
                                 ForEach(sections) { section in
                                     WithPerceptionTracking {
-                                        sectionView(section, width: proxy.size.width, carouselHeight: carouselHeight)
-                                        #if os(iOS)
-                                        if section == .hero { LocalContinueWatching() }
-                                        #endif
+                                        sectionView(section, viewport: proxy.size, carouselHeight: carouselHeight)
                                     }
                                 }
                                 #if os(iOS)
@@ -381,7 +420,7 @@ struct DiscoverView: View {
             .onDisappear { onScreen = false }
             .task(id: model.featured) { _ = heroState.prepare(model.featured) }
             .task(id: catalogRequest) { if catalogActive { await model.load(sections: visibleSections) } }
-            .task(id: doubanShown) { if doubanShown { await model.loadDouban() } }
+            .task(id: catalogActive && doubanShown) { if catalogActive && doubanShown { await model.loadDouban() } }
             .sheet(isPresented: $editing) {
                 WithPerceptionTracking {
                     NavigationStack {
@@ -437,19 +476,31 @@ struct DiscoverView: View {
         })
     }
 
-    @ViewBuilder private func sectionView(_ section: DiscoverSection, width: CGFloat, carouselHeight: CGFloat) -> some View {
+    @ViewBuilder private func sectionView(_ section: DiscoverSection, viewport: CGSize, carouselHeight: CGFloat) -> some View {
+        let width = viewport.width
         switch section {
         case .hero:
+            #if os(iOS)
+            if !featured.isEmpty {
+                let firstScreenHeight = max(0, viewport.height - Self.shelfSpacing)
+                VStack(alignment: .leading, spacing: 15) {
+                    DiscoverHeroCarousel(items: featured, state: heroState, width: width, height: carouselHeight, active: previewActive)
+                    LocalContinueWatching().fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.bottom, max(0, dockInset - Self.shelfSpacing))
+                .frame(minHeight: firstScreenHeight, idealHeight: firstScreenHeight, alignment: .bottom)
+            } else {
+                LocalContinueWatching()
+            }
+            #else
             if !featured.isEmpty {
                 #if os(tvOS)
                 DiscoverHeroCarousel(items: featured, state: heroState, width: width, height: carouselHeight, tvFocus: $tvFocus).padding(.bottom, -15)
-                #elseif os(iOS)
-                DiscoverHeroCarousel(items: featured, state: heroState, width: width, height: carouselHeight, active: previewActive)
-                    .padding(.bottom, -15)
                 #else
                 DiscoverHeroCarousel(items: featured, state: heroState, width: width, height: carouselHeight).padding(.bottom, -15)
                 #endif
             }
+            #endif
         case .douban: doubanShelves
         case .airingAnime: airing(.anime)
         case .airingSeries: airing(.tv)
@@ -1132,8 +1183,8 @@ private struct DiscoverHeroCarousel: View {
                 }.padding(.bottom, 0)
                 #endif
             }
-            .frame(height: height)
             #if os(iOS)
+            .frame(minHeight: height, idealHeight: height)
             .onDisappear { state.setDragging(false) }
             .task(id: automaticPage) {
                 guard let page = automaticPage else { return }
@@ -1144,6 +1195,8 @@ private struct DiscoverHeroCarousel: View {
                 let next = (index + 1) % pages.count
                 withAnimation(next == 0 ? nil : .easeInOut(duration: 0.35)) { state.id = pages[next].key }
             }
+            #else
+            .frame(height: height)
             #endif
         }
     }

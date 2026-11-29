@@ -8,6 +8,7 @@ import { fetchResponse } from './http.mjs';
 import { normalizeHeaders } from './playback.mjs';
 import { RequestBudget } from './request-budget.mjs';
 import { ForwardMediaReader } from './forward-media.mjs';
+import { CompletedVideos } from './completed-videos.mjs';
 
 const GiB = 1024 ** 3;
 const httpUrl = value => typeof value === 'string' && /^https?:\/\//i.test(value);
@@ -47,7 +48,8 @@ export async function fetchScopedMedia(address, options = {}, request = fetchRes
 }
 export function videoCacheSettings(value = {}) {
   return { enabled: typeof value.enabled === 'boolean' ? value.enabled : true,
-    sizeGB: [1, 2, 3, 4].includes(value.sizeGB) ? value.sizeGB : 1 };
+    sizeGB: [1, 2, 3, 4].includes(value.sizeGB) ? value.sizeGB : 1,
+    retentionHours: [0, 12, 24, 72, 168].includes(value.retentionHours) ? value.retentionHours : 12 };
 }
 // Each file uses its own byte offsets. Split tracks share only the estimated
 // timeline intervals for which both files have data.
@@ -141,13 +143,14 @@ async function concurrencyRejected(response) {
   } finally { void reader.cancel().catch(() => {}); }
 }
 
-// Raw media blocks are shared by repeated reads within one playback session.
+// Active sessions own their routes. Completed VOD files may outlive the route.
 // Forward reads retain the existing upstream connection and Range semantics;
 // caching adds no source download threads or wait for a complete media file.
 export class MediaCache {
   constructor({ dataDirectory, baseUrl, blockBytes = 1024 ** 2, reserveBytes = 64 * 1024 ** 2,
     idleTimeoutMs = 15000, writeBufferBytes = 4 * 1024 ** 2, request = fetchResponse } = {}) {
     this.root = path.join(dataDirectory, 'video-cache');
+    this.completed = new CompletedVideos(this.root); this.retentionHours = 12; this.clearGeneration = 0;
     this.directory = path.join(this.root, `${process.pid}-${randomUUID()}`);
     this.baseUrl = typeof baseUrl === 'function' ? baseUrl : () => baseUrl;
     Object.assign(this, { blockBytes, reserveBytes, idleTimeoutMs, writeBufferBytes, request });
@@ -172,12 +175,14 @@ export class MediaCache {
       if (!alive) await fs.rm(path.join(this.root, entry.name), { recursive: true, force: true });
     }
     await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
+    await this.completed.load();
   }
   createSession(id, settings = {}, maxBytes) {
     if (this.closed) return null;
     let owner = this.owners.get(id);
     if (!owner) {
       const policy = maxBytes === undefined && this.videoPolicy ? this.videoPolicy : videoCacheSettings(settings);
+      if (maxBytes === undefined && settings.retentionHours !== undefined) this.retentionHours = policy.retentionHours;
       if (maxBytes === undefined) this.videoMaxBytes = policy.enabled ? policy.sizeGB * GiB : 0;
       owner = { id, enabled: policy.enabled, maxBytes: maxBytes ?? policy.sizeGB * GiB, bytes: 0,
         blocks: new Map(), resources: new Map(), controller: new AbortController(), closed: false, hits: 0, written: 0, networkBytes: 0, nativeFallback: false, cacheRevision: 0,
@@ -197,6 +202,72 @@ export class MediaCache {
     }
     return resource;
   }
+  fileResource(owner, address, headers, role, identity, quality) {
+    const resource = this.resource(owner, address, headers);
+    if (resource.resumeKey) return resource;
+    resource.forwardCache = true;
+    const url = new URL(address);
+    const credentials = [...new Headers(resource.headers)].sort();
+    resource.resumeKey = createHash('sha256').update(JSON.stringify([
+      identity || resource.key, quality ?? null, role, url.username, url.password, credentials
+    ])).digest('hex');
+    resource.directory = path.join(this.directory, resource.token);
+    return resource;
+  }
+  async matchesSavedFile(resource, entry) {
+    if (entry.source === resource.key) return true;
+    // A catalog episode can resolve to fresh signed URLs. Compare the entity
+    // before exposing saved bytes, including for range proxies without ETags.
+    const total = entry.meta.total, tag = entry.meta.etag;
+    const strongTag = tag && !tag.startsWith('W/');
+    const positions = strongTag ? [0] : [...new Set([0, Math.floor(total / 2), Math.max(0, total - 1024)])];
+    for (const start of positions) {
+      const block = entry.blocks.find(([offset, length]) => offset <= start && offset + length > start);
+      if (!block) return false;
+      const length = Math.min(1024, block[0] + block[1] - start);
+      const end = start + length - 1;
+      const signal = AbortSignal.any([resource.owner.controller.signal, AbortSignal.timeout(this.idleTimeoutMs)]);
+      const upstream = await this.open(resource, 'GET', `bytes=${start}-${end}`, strongTag ? tag : '', signal);
+      try {
+        const meta = description(upstream.response);
+        if (upstream.response.status !== 206 || meta?.total !== total || meta.start !== start || meta.end !== end) return false;
+        if (strongTag) return meta.etag === tag;
+        const cached = Buffer.alloc(length);
+        const file = await fs.open(path.join(this.completed.root, resource.resumeKey, `${block[0]}-${block[1]}`), 'r');
+        try { if ((await file.read(cached, 0, length, start - block[0])).bytesRead !== length) return false; }
+        finally { await file.close(); }
+        let received = 0;
+        for await (const chunk of upstream.response.body) {
+          if (received + chunk.length > length || !cached.subarray(received, received + chunk.length).equals(chunk)) return false;
+          received += chunk.length;
+        }
+        if (received !== length) return false;
+      } finally {
+        upstream.controller.abort(); await upstream.response.body?.cancel().catch(() => {}); upstream.releaseBudget();
+      }
+    }
+    return true;
+  }
+  async restoreFile(resource) {
+    const owner = resource.owner, revision = owner.cacheRevision;
+    await this.ready;
+    await Promise.allSettled([...this.cleanups]);
+    const entry = this.completed.entries.get(resource.resumeKey);
+    if (!entry || owner.closed || !owner.enabled || resource.meta || entry.bytes > owner.maxBytes
+      || !this.retentionHours || Date.now() - entry.saved >= this.retentionHours * 3600000) return;
+    if (!await this.matchesSavedFile(resource, entry)) return;
+    await this.serial(async () => {
+      if (owner.closed || !owner.enabled || revision !== owner.cacheRevision || !this.retentionHours || resource.meta
+        || !await this.completed.take(resource, entry)) return;
+      resource.meta = entry.meta;
+      for (const [start, length, digest] of entry.blocks) {
+        const id = `${resource.token}-${start}-${length}`;
+        this.registerBlock(resource, { id, start, length, digest, resource, revision, used: ++this.useOrder, pins: 0,
+          file: path.join(resource.directory, `${start}-${length}`) });
+      }
+      await this.trimVideos(0);
+    });
+  }
   url(resource, format = '') {
     const extension = /^[a-z\d]{1,8}$/i.test(format) ? format
       : new URL(resource.address).pathname.match(/\.([a-z\d]{1,8})$/i)?.[1] || 'bin';
@@ -211,6 +282,8 @@ export class MediaCache {
     const policy = videoCacheSettings(settings);
     this.stopFilePrefetch();
     this.videoPolicy = policy;
+    if (!policy.enabled || !policy.retentionHours) this.clearGeneration++;
+    this.retentionHours = policy.retentionHours;
     this.videoMaxBytes = policy.enabled ? policy.sizeGB * GiB : 0;
     for (const owner of this.owners.values()) {
       if (owner.music || owner.speculative) continue;
@@ -220,6 +293,7 @@ export class MediaCache {
       if (enabling) for (const reader of owner.forwardReaders) reader.revision = owner.cacheRevision;
     }
     await this.serial(async () => {
+      await this.ready;
       for (const owner of this.owners.values()) if (!owner.music && !owner.speculative) await this.trim(owner, 0);
       await this.trimVideos(0);
     });
@@ -346,6 +420,7 @@ export class MediaCache {
     // Music prefixes and speculative readers retain their own smaller limits.
     const maximum = Math.min(this.videoMaxBytes, Math.max(0, ...owners.map(owner => owner.maxBytes)));
     let size = owners.reduce((sum, owner) => sum + owner.bytes, 0);
+    await this.completed.trim(Math.max(0, this.videoMaxBytes - size - reserve), this.retentionHours);
     while (size + reserve > maximum) {
       let oldest;
       for (const owner of owners) {
@@ -384,19 +459,22 @@ export class MediaCache {
         }
         const videoBytes = [...this.owners.values()].filter(value => !value.music && !value.speculative).reduce((size, value) => size + value.bytes, 0);
         if (owner.bytes + bytes.length > owner.maxBytes || !owner.music && !owner.speculative && videoBytes + bytes.length > this.videoMaxBytes) return;
-        file = path.join(this.directory, id);
+        if (!evict && !owner.music && !owner.speculative && this.completed.bytes)
+          await this.completed.trim(this.videoMaxBytes - videoBytes - bytes.length, this.retentionHours);
+        if (resource.directory && !resource.directoryReady) {
+          await fs.mkdir(resource.directory, { recursive: true, mode: 0o700 });
+          resource.directoryReady = true;
+        }
+        file = resource.directory ? path.join(resource.directory, `${start}-${bytes.length}`) : path.join(this.directory, id);
         if (!owner.checkedSpace || Date.now() - owner.checkedSpace > 5000) {
           const disk = await fs.statfs(this.directory); owner.checkedSpace = Date.now();
           if (disk.bavail * disk.bsize < this.reserveBytes + bytes.length) throw new Error('cache space exhausted');
         }
         await fs.writeFile(file, bytes, { mode: 0o600 });
         if (owner.closed || !owner.enabled || revision !== owner.cacheRevision) { await fs.rm(file, { force: true }); return; }
-        const block = { id, file, start, length: bytes.length, resource, used: ++this.useOrder, pins: pin ? 1 : 0,
+        const block = { id, file, start, length: bytes.length, resource, revision, used: ++this.useOrder, pins: pin ? 1 : 0,
           digest: createHash('sha256').update(bytes).digest('hex') };
-        owner.blocks.set(id, block); owner.bytes += bytes.length; owner.written += bytes.length;
-        const page = Math.floor(start / this.blockBytes);
-        if (!resource.pages.has(page)) resource.pages.set(page, new Map());
-        resource.pages.get(page).set(id, block);
+        this.registerBlock(resource, block); owner.written += bytes.length;
         return block;
       } catch {
         if (file) await fs.rm(file, { force: true }).catch(() => {});
@@ -406,6 +484,12 @@ export class MediaCache {
         this.wakeForward();
       }
     });
+  }
+  registerBlock(resource, block) {
+    resource.owner.blocks.set(block.id, block); resource.owner.bytes += block.length;
+    const page = Math.floor(block.start / this.blockBytes);
+    if (!resource.pages.has(page)) resource.pages.set(page, new Map());
+    resource.pages.get(page).set(block.id, block);
   }
   enqueue(resource, start, bytes, revision = resource.owner.cacheRevision) {
     const owner = resource.owner, id = `${resource.token}-${start}-${bytes.length}`;
@@ -644,6 +728,11 @@ export class MediaCache {
     let upstream, cachedLease, transferred = false;
     try {
       signal.throwIfAborted();
+      if (resource.resumeKey && owner.enabled && this.retentionHours) {
+        resource.restoring ??= this.restoreFile(resource).catch(() => {});
+        await resource.restoring;
+        signal.throwIfAborted();
+      }
       if (resource.manifestURL && this.handleManifest) {
         await this.handleManifest(resource, request, response); return;
       }
@@ -865,6 +954,7 @@ export class MediaCache {
   release(id) {
     const owner = this.owners.get(id);
     if (!owner) return Promise.resolve();
+    const generation = this.clearGeneration;
     owner.closed = true; owner.controller.abort(); this.owners.delete(id);
     this.stopFilePrefetch(owner);
     if (this.prefetchOwner === owner) this.prefetchOwner = null;
@@ -872,7 +962,20 @@ export class MediaCache {
     this.wakeForward();
     const cleanup = Promise.allSettled([...owner.forwardReaders].map(reader => reader.finished)
       .concat([...owner.prefetchJobs].map(job => job.finished))).then(() =>
-      this.serial(async () => { for (const block of [...owner.blocks.values()]) await this.remove(owner, block); }));
+      this.serial(async () => {
+        for (const resource of owner.resources.values()) {
+          if (!resource.directory) continue;
+          if (owner.enabled && this.retentionHours && generation === this.clearGeneration)
+            await this.completed.save(resource).catch(() => {});
+          await fs.rm(resource.directory, { recursive: true, force: true });
+        }
+        for (const block of owner.blocks.values()) {
+          if (!block.resource.directory) await fs.rm(block.file, { force: true });
+        }
+        owner.blocks.clear(); owner.bytes = 0;
+        for (const resource of owner.resources.values()) resource.pages.clear();
+        await this.trimVideos(0);
+      }));
     this.cleanups.add(cleanup); void cleanup.finally(() => this.cleanups.delete(cleanup)).catch(() => {});
     return cleanup;
   }
@@ -912,11 +1015,12 @@ export class MediaCache {
   }
   videoStatistics() {
     const owners = [...this.owners.values()].filter(owner => !owner.music && !owner.speculative);
-    return { bytes: owners.reduce((sum, owner) => sum + owner.bytes, 0), maxBytes: this.videoMaxBytes,
+    return { bytes: owners.reduce((sum, owner) => sum + owner.bytes, this.completed.bytes), maxBytes: this.videoMaxBytes,
       sessions: owners.length, hits: owners.reduce((sum, owner) => sum + owner.hits, 0),
       written: owners.reduce((sum, owner) => sum + owner.written, 0), networkBytes: owners.reduce((sum, owner) => sum + owner.networkBytes, 0) };
   }
   async clearVideos() {
+    this.clearGeneration++;
     const owners = [...this.owners.values()].filter(owner => !owner.music && !owner.speculative);
     this.prefetchOwner = null; this.stopFilePrefetch();
     for (const owner of owners) {
@@ -927,6 +1031,8 @@ export class MediaCache {
     this.wakeForward();
     await Promise.allSettled(owners.flatMap(owner => [...owner.prefetchJobs].map(job => job.finished)));
     await this.serial(async () => {
+      await this.ready;
+      await this.completed.trim(0, 0);
       for (const owner of owners) for (const block of [...owner.blocks.values()]) if (!block.pins) await this.remove(owner, block);
     });
   }

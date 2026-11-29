@@ -23,6 +23,10 @@ enum CatalogDetailLayout {
         width >= 900 ? min(232, max(180, (width - 96) / 5)) : min(232, max(180, width * 0.58))
     }
 
+    static func shouldLoadEpisodeArtwork(in frame: CGRect, railWidth: CGFloat) -> Bool {
+        railWidth > 0 && frame.width > 0 && frame.maxX > -frame.width && frame.minX < railWidth + frame.width
+    }
+
     static func actionsWidth(in width: CGFloat, wide: Bool) -> CGFloat {
         wide ? min(440, max(368, (width - 40) * 0.4)) : max(0, width - 40)
     }

@@ -423,7 +423,7 @@ struct KSPlaybackChapter: Identifiable, Equatable {
     private func openAether(url: URL, headers: [String: String], live: Bool, hls: Bool) {
         let opening = openID
         usingAether = true; wantsPlaying = true; paused = false; buffering = true
-        currentDecoder = "AetherEngine 6.89.1"
+        currentDecoder = PlaybackKernel.aether.title
         clock = Task { [weak self] in
             guard let self, self.openID == opening, !Task.isCancelled else { return }
             do {
@@ -483,11 +483,15 @@ struct KSPlaybackChapter: Identifiable, Equatable {
         let now = ProcessInfo.processInfo.systemUptime
         if now >= nextPlaybackInfoSample || (isReady && !aetherReadyDelivered) {
             nextPlaybackInfoSample = now + 1
-            currentDecoder = "Aether · " + player.decoder
+            currentDecoder = PlaybackKernel.aether.title + " · " + player.decoder
             frameRate = Self.finite(player.frameRate ?? 0)
             var info = PlaybackInfo()
             info.width = Int(presentationSize.width); info.height = Int(presentationSize.height)
             info.frameRate = player.frameRate
+            info.videoCodecName = player.videoCodec
+            info.hardwareDecoding = player.hardwareDecoding
+            info.bitrate = player.videoBitrate
+            bitrate = player.videoBitrate ?? 0
             if playbackInfo != info { playbackInfo = info }
             refreshAetherTracks(player)
         }

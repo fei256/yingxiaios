@@ -3,7 +3,6 @@ import Foundation
 /// Daily charts also work with the older bundled service and a viewer's own TMDB service.
 /// Chart requests carry no TMDB credentials; only the selected TMDB adapter resolves their titles.
 enum FeaturedCatalog {
-    private static let snapshotKey = "local.discover.featured.v1"
     private struct Snapshot: Codable {
         let identity: String
         let page: TMDBCatalog.Page
@@ -17,21 +16,23 @@ enum FeaturedCatalog {
     }
 
     private static func cachedPage(key: String) -> TMDBCatalog.Page? {
-        guard let data = UserDefaults.standard.data(forKey: snapshotKey), data.count <= 512 * 1024,
-              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data), snapshot.identity == key,
-              !snapshot.page.items.isEmpty, snapshot.page.items.count <= 10,
-              snapshot.page.items.contains(where: { $0.poster != nil }) else { return nil }
-        var page = snapshot.page
-        page.fetchedAt = snapshot.fetchedAt
+        let cache = BrowsingCache.home
+        let ticket = cache.ticket()
+        if let saved = cache.read(TMDBCatalog.Page.self, key: "featured|" + key) {
+            var page = saved.value
+            page.fetchedAt = saved.date
+            return page
+        }
+        // Import the previous single-page preference with its original fetch time.
+        guard cache.hours > 0, let data = UserDefaults.standard.data(forKey: BrowsingCache.legacyFeaturedKey), data.count <= 512 * 1024,
+              let old = try? JSONDecoder().decode(Snapshot.self, from: data), old.identity == key,
+              (0..<(TimeInterval(cache.hours) * 3600)).contains(Date().timeIntervalSince(old.fetchedAt)),
+              !old.page.items.isEmpty, old.page.items.count <= 10, old.page.items.contains(where: { $0.poster != nil }) else { return nil }
+        var page = old.page
+        page.fetchedAt = old.fetchedAt
+        cache.save(page, key: "featured|" + key, ticket: ticket, date: old.fetchedAt)
+        UserDefaults.standard.removeObject(forKey: BrowsingCache.legacyFeaturedKey)
         return page
-    }
-
-    private static func persist(_ page: TMDBCatalog.Page, key: String) {
-        guard let fetchedAt = page.fetchedAt, !page.items.isEmpty,
-              page.items.contains(where: { $0.poster != nil }),
-              let data = try? JSONEncoder().encode(Snapshot(identity: key, page: page, fetchedAt: fetchedAt)),
-              data.count <= 512 * 1024 else { return }
-        UserDefaults.standard.set(data, forKey: snapshotKey)
     }
 
     struct Entry: Sendable {
@@ -40,35 +41,28 @@ enum FeaturedCatalog {
         let type: TMDBMatch.MediaType
         let year: Int?
     }
-    private struct Cached: Sendable { let page: TMDBCatalog.Page; let expires: Date }
     private actor Cache {
-        var entries: [String: Cached] = [:]
-        var operations: [String: UUID] = [:]
+        var operations: [String: (id: UUID, ticket: MediaCache.Ticket)] = [:]
         func read(_ key: String, allowExpired: Bool = false) -> TMDBCatalog.Page? {
-            if entries[key] == nil, let stored = FeaturedCatalog.cachedPage(key: key), let fetchedAt = stored.fetchedAt {
-                entries[key] = Cached(page: stored, expires: fetchedAt.addingTimeInterval(900))
-            }
-            guard let entry = entries[key], allowExpired || entry.expires > Date() else { return nil }
-            return entry.page
+            guard let page = FeaturedCatalog.cachedPage(key: key), let date = page.fetchedAt,
+                  allowExpired || Date().timeIntervalSince(date) < 900 else { return nil }
+            return page
         }
         func begin(_ key: String) -> UUID {
-            let token = UUID(); operations[key] = token; return token
+            let token = UUID()
+            operations[key] = (token, BrowsingCache.home.ticket())
+            return token
         }
         func finish(_ key: String, token: UUID) {
-            if operations[key] == token { operations[key] = nil }
+            if operations[key]?.id == token { operations[key] = nil }
         }
         func save(_ value: TMDBCatalog.Page, key: String, token: UUID) -> TMDBCatalog.Page {
             var page = TMDBCatalog.Page(items: Array(value.items.filter { $0.poster != nil }.prefix(10)), page: value.page, totalPages: value.totalPages)
-            // A nonempty remote list can still contain no displayable titles. Keep its
-            // predecessor before pruning expired entries, without stamping it as fresh.
             guard !page.items.isEmpty else { return read(key, allowExpired: true) ?? page }
-            page.fetchedAt = Date()
-            guard operations[key] == token else { return page }
-            entries = entries.filter { $0.value.expires > Date() }
-            if entries.count >= 8 { entries.removeAll() }
-            if !page.items.isEmpty {
-                entries[key] = Cached(page: page, expires: Date().addingTimeInterval(900))
-                FeaturedCatalog.persist(page, key: key)
+            let now = Date()
+            page.fetchedAt = now
+            if let operation = operations[key], operation.id == token {
+                BrowsingCache.home.save(page, key: "featured|" + key, ticket: operation.ticket, date: now)
             }
             return page
         }
@@ -82,7 +76,7 @@ enum FeaturedCatalog {
         let token = await cache.begin(key)
         defer { Task { await cache.finish(key, token: token) } }
         if settings.custom == nil {
-            // A fresh in-memory entry already returned above. Once it expires, do not give a
+            // A fresh snapshot already returned above. Once it expires, do not give a
             // URLCache response another lease merely because a new Home model was created.
             if let remote = try? await TMDBCatalog.builtinPage(.featured, page: 1, language: language, session: session, refresh: true), !remote.items.isEmpty {
                 try Task.checkCancellation()

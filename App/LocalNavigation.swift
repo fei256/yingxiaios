@@ -511,10 +511,11 @@ struct LocalAppNavigation: View {
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: dockSymbol(entry, selected: selected)).font(.system(size: 21, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? JournalPalette.rose : Color.primary)
                 Text(entry.title).font(.system(size: dockLabelSize)).lineLimit(1).minimumScaleFactor(0.75)
             }
             .frame(width: width, height: dockControlHeight)
-            .foregroundStyle(selected ? JournalPalette.rose : Color.primary.opacity(0.80))
+            .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.95))
             .background {
                 Capsule().fill(selected ? Color.primary.opacity(0.12) : .clear).allowsHitTesting(false)
             }

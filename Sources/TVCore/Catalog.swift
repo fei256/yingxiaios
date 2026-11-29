@@ -269,6 +269,7 @@ public struct CatalogClient: Sendable {
     public let origin: URL
     public let http: HTTPClient
     public let jarURL: URL?
+    private let subscriptionDate: Date?
     /// The subscription's parse services, used when a source hands back a web player page.
     public private(set) var parses: [ParseService] = []
     public private(set) var sniffAds: [String] = []
@@ -280,8 +281,9 @@ public struct CatalogClient: Sendable {
     private var localPlaybackPlans: [String: PlaybackPlan]?
     private var localPlaybackResolver: (@Sendable (Episode) async throws -> PlaybackPlan)?
     /// A merged source runs against its own subscription, whatever `origin` and `jarURL` the caller has.
-    public init(site: Site, origin: URL, http: HTTPClient = HTTPClient(), jarURL: URL? = nil) {
+    public init(site: Site, origin: URL, http: HTTPClient = HTTPClient(), jarURL: URL? = nil, subscriptionDate: Date? = nil) {
         self.site = site; self.origin = site.origin(or: origin); self.http = http; self.jarURL = site.spider(or: jarURL)
+        self.subscriptionDate = subscriptionDate
     }
     /// Names the source in an error report: its key, its spider or API, and its type.
     public var reportContext: String { "source=\(site.key) api=\(site.api) type=\(site.type)" }
@@ -324,10 +326,10 @@ public struct CatalogClient: Sendable {
         return url
     }
     /// Every answer, or failure, feeds the source's `SourceHealth`.
-    private func request(_ params: [String: String]) async throws -> [String: JSONValue] {
+    private func request(_ params: [String: String], refresh: Bool = false) async throws -> [String: JSONValue] {
         let started = ContinuousClock.now
         do {
-            let json = try await perform(params)
+            let json = try await perform(params, refresh: refresh)
             await SourceHealth.shared.record(site, origin: origin, seconds: started.duration(to: .now).seconds, error: nil)
             return json
         } catch {
@@ -337,7 +339,7 @@ public struct CatalogClient: Sendable {
             throw error
         }
     }
-    private func perform(_ params: [String: String]) async throws -> [String: JSONValue] {
+    private func perform(_ params: [String: String], refresh: Bool = false) async throws -> [String: JSONValue] {
         if site.isCloudFiles { return try await CloudFilesSource.request(site, params: params) }
         // Yingxia's own sources run in-process on every platform, the Mac's included.
         if site.runsInProcess {
@@ -409,7 +411,8 @@ public struct CatalogClient: Sendable {
                 throw crashed
             }
         }
-        let (data, _) = try await http.get(requestURL(params), headers: site.raw["header"]?.object?.compactMapValues(\.string) ?? [:])
+        let (data, _) = try await http.get(requestURL(params), headers: site.raw["header"]?.object?.compactMapValues(\.string) ?? [:],
+                                          cachePolicy: refresh ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy)
         do { return try JSONDecoder().decode([String: JSONValue].self, from: data) }
         catch {
             // Dead or bot-protected sites answer with a web page; say that rather than a decoding error.
@@ -420,18 +423,21 @@ public struct CatalogClient: Sendable {
             throw error
         }
     }
-    public func home() async throws -> CatalogPage {
-        CatalogPage(json: try await homeJSON(), origin: origin)
+    public func home(refresh: Bool = false) async throws -> CatalogPage {
+        CatalogPage(json: try await homeJSON(refresh: refresh), origin: origin)
     }
     /// The source's home answer. A CMS API (type 1) answers its plain home call like `ac=list`: names and remarks
     /// but no `vod_pic`. As other TVBox clients do, the posters then come from one `ac=detail` call for those ids.
-    private func homeJSON() async throws -> [String: JSONValue] {
-        let json = try await request(site.type == 4 ? ["filter": "true"] : [:])
+    private func homeJSON(refresh: Bool) async throws -> [String: JSONValue] {
+        try await browseJSON(["page": "home"], refresh: refresh) { try await fetchHomeJSON(refresh: refresh) }
+    }
+    private func fetchHomeJSON(refresh: Bool) async throws -> [String: JSONValue] {
+        let json = try await request(site.type == 4 ? ["filter": "true"] : [:], refresh: refresh)
         guard site.type == 1, let list = json["list"]?.array else { return json }
         let ids = Self.idsMissingPosters(list)
         guard !ids.isEmpty else { return json }
         let details: [String: JSONValue]
-        do { details = try await request(["ac": "detail", "ids": ids.joined(separator: ",")]) }
+        do { details = try await request(["ac": "detail", "ids": ids.joined(separator: ",")], refresh: refresh) }
         catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             Diagnostics.shared.record(.warning, "catalog", "\(reportContext) home posters: \(error.localizedDescription)")
@@ -464,8 +470,8 @@ public struct CatalogClient: Sendable {
     }
     public func recommendations() async throws -> [Recommendation] { try await recommendationPage().items }
     /// The home answer as recommendations plus the source's categories, from one plugin call.
-    public func recommendationPage() async throws -> (items: [Recommendation], categories: [Category]) {
-        let json = try await homeJSON()
+    public func recommendationPage(refresh: Bool = false) async throws -> (items: [Recommendation], categories: [Category]) {
+        let json = try await homeJSON(refresh: refresh)
         var seen = Set<String>()
         let items = (json["list"]?.array ?? []).compactMap { entry in
             entry.object.flatMap { Recommendation(json: $0, origin: origin, isIndex: (site.raw["indexs"]?.int ?? 0) == 1) }
@@ -473,14 +479,83 @@ public struct CatalogClient: Sendable {
         return (items, CatalogPage(json: json, origin: origin).categories)
     }
     /// A search (`query`) or one page of a category, narrowed by the category's filter `choices` (key to value).
-    public func list(category: String?, query: String, page: Int, filters choices: [String: String] = [:]) async throws -> CatalogPage {
+    public func list(category: String?, query: String, page: Int, filters choices: [String: String] = [:], refresh: Bool = false) async throws -> CatalogPage {
         var params = ["pg": String(page)]
         if !query.isEmpty { params["wd"] = query; params["quick"] = "false" }
         else {
             params["ac"] = "detail"; params["t"] = category
             params.merge(Self.filterParameters(choices, siteType: site.type)) { _, new in new }
         }
-        return CatalogPage(json: try await request(params), origin: origin, categoryID: category)
+        let json: [String: JSONValue]
+        if query.isEmpty, page == 1 {
+            json = try await browseJSON(params, refresh: refresh) { try await request(params, refresh: refresh) }
+        } else {
+            json = try await request(params, refresh: refresh)
+        }
+        return CatalogPage(json: json, origin: origin, categoryID: category)
+    }
+
+    private func browseJSON(_ parameters: [String: String], refresh: Bool,
+                            fetch: () async throws -> [String: JSONValue]) async throws -> [String: JSONValue] {
+        let cache = BrowsingCache.sources
+        guard cache.hours > 0, pushInput == nil, localPlaybackPlans == nil, !site.isCloudFiles,
+              !LocalMediaLibrary.isLocalSource(site.sourceKey) else { return try await fetch() }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let config = try? encoder.encode(site.raw), let query = try? encoder.encode(parameters) else { return try await fetch() }
+        let identity = [origin.absoluteString, site.key, site.api, String(site.type), jarURL?.absoluteString ?? "",
+                        subscriptionDate.map { String($0.timeIntervalSince1970) } ?? "", L10n.resolvedLanguage(),
+                        SourceAccounts.cookie(site.isBilibili ? "bilibili" : site.account),
+                        PluginChecksum.sha256(config), PluginChecksum.sha256(query)]
+        guard let encoded = try? encoder.encode(identity) else { return try await fetch() }
+        let key = PluginChecksum.sha256(encoded)
+        let ticket = cache.ticket()
+        let saved = cache.read([String: JSONValue].self, key: key)?.value
+        if !refresh, let saved, !saved.isEmpty { return saved }
+        let result: [String: JSONValue]
+        do { result = try await fetch() }
+        catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            if let fallback = cache.read([String: JSONValue].self, key: key)?.value, !fallback.isEmpty { return fallback }
+            throw error
+        }
+        try Task.checkCancellation()
+        if let snapshot = Self.browseSnapshot(result, origin: origin) { cache.save(snapshot, key: key, ticket: ticket) }
+        else if let saved, !saved.isEmpty {
+            // A newly interactive or empty page supersedes its old reusable listing.
+            cache.save([String: JSONValue](), key: key, ticket: ticket)
+        }
+        return result
+    }
+
+    /// Cache catalog fields consumed by the browser. Responses carrying an inline player or plugin action
+    /// are fetched again because their values may only work in the session that issued them.
+    private static func browseSnapshot(_ json: [String: JSONValue], origin: URL) -> [String: JSONValue]? {
+        let page = CatalogPage(json: json, origin: origin)
+        let hasTitles = json["list"]?.array?.contains { !($0.object?["vod_name"]?.string ?? "").isEmpty } == true
+        guard !page.categories.isEmpty || !page.videos.isEmpty || hasTitles,
+              !["list", "dirs"].contains(where: { key in
+                  json[key]?.array?.contains(where: { !($0.object?["action"]?.string ?? "").isEmpty }) == true
+              }),
+              page.videos.allSatisfy({ $0.episodes.isEmpty && $0.action == nil && $0.posterHeaders.keys.allSatisfy {
+                  ["referer", "user-agent"].contains($0.lowercased())
+              } }) else { return nil }
+        let fields: Set<String> = ["vod_id", "id", "type_id", "vod_name", "name", "type_name", "vod_pic", "pic",
+                                   "vod_year", "vod_remarks", "vod_content", "vod_class", "vod_area", "vod_director",
+                                   "vod_actor", "vod_tag", "tag", "kind", "is_dir", "cate", "categoryFilters"]
+        var snapshot = json.filter { ["class", "filters", "filter", "pagecount"].contains($0.key) }
+        for key in ["list", "dirs"] {
+            if let rows = json[key]?.array {
+                let summaries = rows.compactMap { row -> JSONValue? in
+                    guard let item = row.object else { return nil }
+                    var summary = item.filter { fields.contains($0.key) }
+                    if item["extend"]?.object?["type"]?.string == "folder" { summary["is_dir"] = .bool(true) }
+                    return .object(summary)
+                }
+                snapshot[key] = .array(summaries)
+            }
+        }
+        return snapshot
     }
 
     /// A category's filter choices as the source reads them, leaving out empty ("全部") values: as other TVBox clients

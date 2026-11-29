@@ -2,6 +2,8 @@ import Foundation
 
 @main struct KernelRoutingChecks {
     static func main() {
+        precondition(PlaybackKernel.defaultKernel == .aether)
+        precondition(PlaybackKernel.aether.title == "AetherEngine")
         let cases: [(String, String?, Bool, Bool, Bool)] = [
             ("https://example.com/movie.mkv", nil, false, false, true),
             ("file:///video.mp4", nil, false, false, true),

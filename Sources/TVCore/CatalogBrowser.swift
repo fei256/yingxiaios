@@ -53,11 +53,11 @@ import Perception
         busy = false
     }
 
-    public func load(_ request: Request, client: CatalogClient) async {
+    public func load(_ request: Request, client: CatalogClient, refresh: Bool = false) async {
         await load(request, context: client.reportContext) { request in
             switch request {
-            case .home: return try await client.home()
-            case let .list(category, query, page, filters): return try await client.list(category: category, query: query, page: page, filters: filters)
+            case .home: return try await client.home(refresh: refresh)
+            case let .list(category, query, page, filters): return try await client.list(category: category, query: query, page: page, filters: filters, refresh: refresh)
             }
         }
     }
@@ -85,14 +85,14 @@ import Perception
 
     /// The category bar for a page that opened on a search: categories only come with the home
     /// answer, so fetch it without touching the videos on screen.
-    public func loadCategories(client: CatalogClient) async {
-        guard !Task.isCancelled, categories.isEmpty, pendingCategories == nil else { return }
+    public func loadCategories(client: CatalogClient, refresh: Bool = false) async {
+        guard !Task.isCancelled, refresh || categories.isEmpty, pendingCategories == nil else { return }
         let current = generation
-        let task = Task { try await client.home() }
+        let task = Task { try await client.home(refresh: refresh) }
         pendingCategories = task
         defer { if generation == current { pendingCategories = nil } }
         let home = try? await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-        guard generation == current, !Task.isCancelled, !task.isCancelled, categories.isEmpty, let home else { return }
+        guard generation == current, !Task.isCancelled, !task.isCancelled, refresh || categories.isEmpty, let home else { return }
         categories = home.categories
     }
 

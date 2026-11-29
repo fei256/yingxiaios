@@ -9,6 +9,7 @@ struct DetailPlaybackControls: View {
     let busy: Bool
     let loadingMode: PlaybackResumeMode?
     var showsBeginningButton = true
+    var extraButtonHeight: CGFloat = 0
     let start: (PlaybackResumeMode) -> Void
 
     private var resumePosition: Double? { selection.position(for: .resume) }
@@ -68,7 +69,8 @@ struct DetailPlaybackControls: View {
             }
             .padding(.vertical, reading != nil ? 6 : 0)
             .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 48)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .center)
+            .padding(.vertical, extraButtonHeight / 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(busy || selection.episode == nil)

@@ -9,7 +9,10 @@ public final class MediaCache: @unchecked Sendable {
     /// artwork views can refresh even when their URL and headers did not change.
     public static let invalidated = Notification.Name("yingxia.media-cache.invalidated")
     public enum Kind: String, Codable, Sendable { case artwork, danmaku, lookup, catalog }
-    public struct Ticket: Sendable { fileprivate let generation: UInt64 }
+    public struct Ticket: Sendable {
+        fileprivate let generation: UInt64
+        fileprivate let started = Date()
+    }
     public struct Summary: Sendable {
         public let bytes: Int
         public let artwork: Int
@@ -23,6 +26,7 @@ public final class MediaCache: @unchecked Sendable {
         let bytes: Int
         let expires: Date
         var used: Date
+        var requestedAt: Date?
     }
     private let lock = NSLock()
     /// Painting a warm poster must never wait for an image write, index encoding
@@ -74,15 +78,17 @@ public final class MediaCache: @unchecked Sendable {
         }
     }
     @discardableResult public func store(_ data: Data, for key: String, kind: Kind, scope: String = "",
-                                         ttl: TimeInterval, ticket: Ticket, now: Date = Date()) -> Bool {
+                                         ttl: TimeInterval, ticket: Ticket, now: Date = Date(), keepNewerRequest: Bool = false) -> Bool {
         lock.withLock {
             guard ticket.generation == revision, !data.isEmpty, data.count <= min(budget, 8 * 1024 * 1024), ttl > 0 else { return false }
             prepare()
             let key = id(key, kind, scope)
+            if keepNewerRequest, let newest = entries[key]?.requestedAt, newest > ticket.started, newest <= Date() { return false }
             do {
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
                 try data.write(to: root.appending(path: key), options: .atomic)
-                entries[key] = Entry(kind: kind, scope: scope, bytes: data.count, expires: now.addingTimeInterval(ttl), used: now)
+                entries[key] = Entry(kind: kind, scope: scope, bytes: data.count, expires: now.addingTimeInterval(ttl), used: now,
+                                     requestedAt: keepNewerRequest ? ticket.started : nil)
                 prune(now: now); persist()
                 return entries[key] != nil
             } catch { return false } // Cache failures never prevent playback.

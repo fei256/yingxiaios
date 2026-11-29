@@ -2,6 +2,15 @@ import Foundation
 
 @main enum DetailAppearanceChecks {
     static func main() {
+        // A three-card viewport preloads one neighbour at each end, including after jumping to a resume episode.
+        for (first, expected) in [(0, 0...3), (14, 13...17), (27, 26...29)] {
+            let loaded = (0..<30).filter { index in
+                let frame = CGRect(x: CGFloat(index - first) * 214, y: 0, width: 200, height: 112)
+                return CatalogDetailLayout.shouldLoadEpisodeArtwork(in: frame, railWidth: 628)
+            }
+            precondition(loaded == Array(expected))
+        }
+        precondition(!CatalogDetailLayout.shouldLoadEpisodeArtwork(in: .zero, railWidth: 0))
         let tablets = [CGSize(width: 1024, height: 768), CGSize(width: 1180, height: 820),
                        CGSize(width: 1366, height: 1024)]
         for size in tablets {

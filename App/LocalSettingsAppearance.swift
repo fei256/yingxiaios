@@ -50,7 +50,7 @@ private struct LocalSettingsSurface: ViewModifier {
                 Group {
                     if opaque { shape.fill(Color(uiColor: .secondarySystemGroupedBackground)) }
                     else if navigation {
-                        shape.fill(dark ? Color.black.opacity(0.32) : Color.white.opacity(0.40))
+                        shape.fill(dark ? Color.black.opacity(0.62) : Color.white.opacity(0.64))
                     } else { shape.fill(Color.white.opacity(dark ? 0.065 : 0.55)) }
                 }
                 .shadow(color: .black.opacity(navigation ? (dark ? 0.18 : 0.08) : 0), radius: 12, y: 4)

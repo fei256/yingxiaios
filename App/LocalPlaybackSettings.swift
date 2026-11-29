@@ -8,6 +8,7 @@ struct LocalCacheSettingsView: View {
     #endif
     @AppStorage("local.videoCache.enabled") private var enabled = true
     @AppStorage("local.videoCache.sizeGB") private var size = 1
+    @AppStorage(MobileMediaServices.retentionKey) private var retentionHours = MobileMediaServices.defaultRetentionHours
     @AppStorage("local.playback.prefetchNext") private var prefetch = true
     @State private var cachedBytes = 0
     @State private var reusedBytes = 0
@@ -21,10 +22,19 @@ struct LocalCacheSettingsView: View {
         #endif
     }
     var body: some View {
-        SettingsPage(title: "视频缓存", symbol: "internaldrive") {
-            SettingsGroup(title: "视频缓存", footer: "播放时会提前缓存视频。切换或退出播放后会释放缓存，已下载的视频可继续离线观看。") {
+        SettingsPage(title: "缓存管理", symbol: "internaldrive") {
+            BrowseCacheSection(title: "首页缓存", cache: .home)
+            BrowseCacheSection(title: "源缓存", cache: .sources)
+            SettingsGroup(title: "视频缓存", footer: "完整缓存的点播视频文件可在保留期内续播。超过容量时优先清理较早的缓存。") {
                 Toggle("开启视频缓存", isOn: $enabled)
                 Picker("缓存容量", selection: $size) { ForEach(1...4, id: \.self) { Text("\($0) GB").tag($0) } }.disabled(!enabled)
+                Picker("退出后保留", selection: $retentionHours) {
+                    Text("退出即清理").tag(0)
+                    Text("12 小时").tag(12)
+                    Text("1 天").tag(24)
+                    Text("3 天").tag(72)
+                    Text("7 天").tag(168)
+                }.disabled(!enabled)
                 Toggle("预加载下一集", isOn: $prefetch)
             }
             SettingsGroup(title: "缓存使用情况") {
@@ -45,10 +55,10 @@ struct LocalCacheSettingsView: View {
                 SettingsLinkRow(symbol: "arrow.down.circle", title: "已下载视频") { DownloadsView() }
             }
         }
-        .task(id: "\(enabled):\(size):\(refreshActive)") {
+        .task(id: "\(enabled):\(size):\(retentionHours):\(refreshActive)") {
             guard refreshActive else { return }
             do {
-                try await MobileMediaServices.configureVideoCache(enabled: enabled, sizeGB: size)
+                try await MobileMediaServices.configureVideoCache(enabled: enabled, sizeGB: size, retentionHours: retentionHours)
                 guard !Task.isCancelled else { return }
                 cacheStatus = nil
             } catch {
@@ -67,6 +77,42 @@ struct LocalCacheSettingsView: View {
     }
 }
 
+private struct BrowseCacheSection: View {
+    let title: String
+    let cache: BrowsingCache
+    @AppStorage private var hours: Int
+    @State private var clearing = false
+
+    init(title: String, cache: BrowsingCache) {
+        self.title = title; self.cache = cache
+        _hours = AppStorage(wrappedValue: cache.defaultHours, cache.preferenceKey)
+    }
+
+    var body: some View {
+        SettingsGroup(title: title) {
+            Picker("保留时间", selection: $hours) {
+                Text("关闭").tag(0)
+                Text("1 小时").tag(1)
+                Text("12 小时").tag(12)
+                Text("1 天").tag(24)
+                Text("3 天").tag(72)
+                Text("7 天").tag(168)
+            }
+            SettingsActionRow(title: clearing ? "清理中…" : "清理" + title, destructive: true) { clear() }
+                .disabled(clearing)
+        }
+        .appOnChange(of: hours) { _, value in if value == 0 { clear() } }
+    }
+    private func clear() {
+        clearing = true
+        Task {
+            let cache = self.cache
+            await Task.detached { cache.clear() }.value
+            clearing = false
+        }
+    }
+}
+
 struct LocalAdSettingsView: View {
     @AppStorage("local.hlsAdClean") private var enabled = true
     var body: some View {
@@ -80,13 +126,13 @@ struct LocalAdSettingsView: View {
 
 #if os(iOS)
 struct LocalPlayerSettingsView: View {
-    @AppStorage(PlaybackKernel.preferenceKey) private var kernel = PlaybackKernel.ksPlayer.rawValue
-    @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = false
+    @AppStorage(PlaybackKernel.preferenceKey) private var kernel = PlaybackKernel.defaultKernel
+    @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = PlaybackInfo.showsByDefault
     var body: some View {
         SettingsPage(title: "播放器", symbol: "play.rectangle") {
-            SettingsGroup(title: "默认播放内核", footer: "从下次播放起生效。Aether 无法播放的片源会自动使用 KSPlayer。") {
+            SettingsGroup(title: "默认播放内核", footer: "从下次播放起生效。AetherEngine 无法播放的片源会自动使用 KSPlayer。") {
                 Picker("播放内核", selection: $kernel) {
-                    ForEach(PlaybackKernel.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
+                    ForEach(PlaybackKernel.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             }
             SettingsGroup(title: "播放信息") {

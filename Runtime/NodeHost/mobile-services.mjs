@@ -103,17 +103,18 @@ export class MobileServices {
         const knownFile = /^(?:mp4|m4v|mov|mkv|avi|flv|webm|ts|m2ts|mp3|m4a|aac|flac|wav|ogg|opus|wma|aiff|ape)$/.test(format)
           || /\.(?:mp4|m4v|mov|mkv|avi|flv|webm|ts|m2ts|mp3|m4a|aac|flac|wav|ogg|opus|wma|aiff|ape)$/i.test(new URL(url).pathname);
         const hls = format === 'm3u8' || /\.m3u8(?:[?#]|$)/i.test(url);
+        const policy = { enabled: params.enabled === true, sizeGB: Math.max(1, Math.min(4, Number(params.sizeGB) || 1)),
+          retentionHours: params.retentionHours };
         if (audio && (hls || format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url))) throw new Error('当前播放清单另带分离音轨，暂不支持此组合，请选择完整音视频线路');
         if (hls && (params.adClean === true || params.enabled === true && params.isLive !== true)) {
-          const owner = params.enabled === true && params.isLive !== true ? this.cache.createSession(id,
-            { enabled: true, sizeGB: Math.max(1, Math.min(4, Number(params.sizeGB) || 1)) }) : null;
+          const owner = params.enabled === true && params.isLive !== true ? this.cache.createSession(id, policy) : null;
           const prepared = this.hls.prepare({ id, isLive: params.isLive === true,
             qualities: [{ url, headers: params.headers || {}, format: 'm3u8' }] },
             { enabled: params.adClean === true, forceProxy: !!owner, mediaCache: this.cache, cacheOwner: owner }).qualities[0];
           return { ...prepared, ownerID: id };
         }
         if ((format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url)) && params.enabled === true && params.isLive !== true) {
-          const owner = this.cache.createSession(id, { enabled: true, sizeGB: Math.max(1, Math.min(4, Number(params.sizeGB) || 1)) });
+          const owner = this.cache.createSession(id, policy);
           const cacheUrl = this.dashCache.prepare(id, url, params.headers || {}, owner);
           return { url, headers: params.headers || {}, cacheUrl, ownerID: id };
         }
@@ -126,28 +127,24 @@ export class MobileServices {
           const original = { url, headers: params.headers || {},
             ...(audio ? { audioUrl: audio, audioHeaders: params.audioHeaders || params.headers || {} } : {}) };
           if (params.enabled !== true) return original;
-          const owner = this.cache.createSession(id, { enabled: true,
-            sizeGB: Math.max(1, Math.min(4, Number(params.sizeGB) || 1)) });
-          const video = this.cache.resource(owner, url, params.headers || {});
-          video.forwardCache = true;
+          const owner = this.cache.createSession(id, policy);
+          const video = this.cache.fileResource(owner, url, params.headers || {}, 'video', params.episodeIdentity, params.quality);
           video.adClean = params.adClean === true;
           video.sniffManifest = !knownFile;
           const cacheUrl = this.cache.url(video, format || 'mp4');
-          const sound = audio ? this.cache.resource(owner, audio, params.audioHeaders || params.headers || {}) : null;
-          if (sound) sound.forwardCache = true;
+          const sound = audio ? this.cache.fileResource(owner, audio, params.audioHeaders || params.headers || {},
+            'audio', params.episodeIdentity, params.quality) : null;
           return { ...original, cacheUrl, ...(sound ? { audioCacheUrl: this.cache.url(sound, 'm4a') } : {}), ownerID: id };
         }
         if (!audio && params.enabled !== true) return { url, headers: params.headers || {} };
-        const owner = this.cache.createSession(id, { enabled: params.enabled === true,
-          sizeGB: Math.max(1, Math.min(4, Number(params.sizeGB) || 1)) });
-        const video = this.cache.resource(owner, url, params.headers || {});
-        video.forwardCache = true;
+        const owner = this.cache.createSession(id, policy);
+        const video = this.cache.fileResource(owner, url, params.headers || {}, 'video', params.episodeIdentity, params.quality);
         video.adClean = params.adClean === true;
         video.sniffManifest = !knownFile;
         const videoURL = this.cache.url(video, format || 'mp4');
         if (!audio) return { url: videoURL, originalUrl: url, headers: {}, ownerID: id };
-        const sound = this.cache.resource(owner, audio, params.audioHeaders || params.headers || {});
-        sound.forwardCache = true;
+        const sound = this.cache.fileResource(owner, audio, params.audioHeaders || params.headers || {},
+          'audio', params.episodeIdentity, params.quality);
         const audioURL = this.cache.url(sound, 'm4a');
         const token = randomBytes(24).toString('hex');
         // libavformat auto-detection requires a DASH profile in the MPD.
@@ -189,7 +186,11 @@ export class MobileServices {
         for (const [key, value] of this.playbackManifests) if (value.id === params.id) this.playbackManifests.delete(key);
         this.hls.release(params.id); this.dashCache.release(params.id); await this.cache.release(params.id); return { released: true };
       }
-      case 'playback.cache.stats': return params.id ? this.cache.statistics(params.id) : this.cache.videoStatistics();
+      case 'playback.cache.stats':
+        if (params.id) return this.cache.statistics(params.id);
+        await this.cache.ready;
+        await this.cache.serial(() => this.cache.trimVideos(0));
+        return this.cache.videoStatistics();
       case 'playback.cache.clear': {
         await this.cache.clearVideos();
         this.dashCache.clear();
@@ -205,6 +206,7 @@ export class MobileServices {
         if (!owner || owner.closed || !owner.enabled) return { bytes: 0 };
         const combined = signal ? AbortSignal.any([signal, owner.controller.signal]) : owner.controller.signal;
         const resources = [...owner.resources.values()];
+        await this.cache.ready;
         const maximum = Math.max(1024, Math.min(15 * 1024 ** 2, Number(params.maxBytes) || 15 * 1024 ** 2));
         let received = 0;
         // Source proxies may already fan out each Range request. Warm tracks
@@ -212,6 +214,8 @@ export class MobileServices {
         for (let index = 0; index < resources.length; index++) {
           combined.throwIfAborted();
           const resource = resources[index];
+          const saved = this.cache.completed.entries.get(resource.resumeKey);
+          if (saved && Date.now() - saved.saved < this.cache.retentionHours * 3600000) continue;
           const budget = index === 0 ? maximum - (resources.length > 1 ? Math.min(512 * 1024, Math.floor(maximum / 8)) : 0) : Math.min(maximum - received,512 * 1024);
           if (budget <= 0) break;
           const limit = resource.meta?.total ? Math.min(budget,resource.meta.total) : budget;

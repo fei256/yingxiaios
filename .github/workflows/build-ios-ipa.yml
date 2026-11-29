@@ -78,6 +78,7 @@ jobs:
           mkdir -p build/ci
           xcrun swiftc -swift-version 6 -parse-as-library \
             Sources/TVCore/TMDBCatalogModels.swift Sources/TVCore/TMDBServiceSettings.swift \
+            Sources/TVCore/BrowsingCache.swift Sources/TVCore/MediaCache.swift \
             Sources/TVCore/TMDBNetworkTransport.swift Sources/TVCore/TMDBConnectionDiagnostics.swift \
             Sources/TVCore/TMDBMatch.swift Sources/TVCore/TMDBTitleMatching.swift \
             Sources/TVCore/LocalDetailEpisodeNumbers.swift Sources/TVCore/CustomTMDBService.swift \

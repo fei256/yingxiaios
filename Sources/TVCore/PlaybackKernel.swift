@@ -3,7 +3,8 @@ import Foundation
 public enum PlaybackKernel: String, CaseIterable, Sendable {
     case ksPlayer, aether
     public static let preferenceKey = "local.playback.kernel"
-    public var title: String { self == .aether ? "AetherEngine 6.89.1" : "KSPlayer" }
+    public static let defaultKernel: Self = .aether
+    public var title: String { self == .aether ? "AetherEngine" : "KSPlayer" }
 
     public func supports(url: URL, format: String?, separateAudio: Bool, disc: Bool) -> Bool {
         guard self == .aether else { return true }

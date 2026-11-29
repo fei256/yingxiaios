@@ -43,15 +43,18 @@ struct LocalCatalogDetailEpisode: Identifiable {
 }
 
 struct LocalCatalogDetailEpisodeCard: View {
+    nonisolated static let railSpace = "catalog.source.detail.episodeRail"
     let value: LocalCatalogDetailEpisode
     let video: Video
     let backdrop: URL?
     let loading: Bool
+    let railWidth: CGFloat
     var width: CGFloat = 216
     var selected = false
     var progress: Double? = nil
     var watched = false
     @ScaledMetric(relativeTo: .caption) private var captionSize: CGFloat = 12
+    @State private var nearViewport = false
     private var overview: String { value.info?.overview.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
     private var metadata: String {
         var parts: [String] = []
@@ -69,8 +72,18 @@ struct LocalCatalogDetailEpisodeCard: View {
         let fileDetail = size == nil ? parts.joined(separator: " · ") : parts.dropLast().joined(separator: " · ")
         let summary = value.episode.name == value.title && !overview.isEmpty ? overview : value.episode.name
         VStack(alignment: .leading, spacing: 0) {
-            LocalCatalogEpisodeArtwork(primary: value.info?.still ?? backdrop, fallback: video.poster, headers: video.posterHeaders)
-                .frame(width: width, height: width * 9 / 16).clipped()
+            Color(white: 0.20)
+                .frame(width: width, height: width * 9 / 16)
+                .overlay {
+                    if nearViewport {
+                        LocalCatalogEpisodeArtwork(primary: value.info?.still ?? backdrop, fallback: video.poster, headers: video.posterHeaders)
+                    }
+                }
+                .clipped()
+                .onGeometryChange(for: Bool.self) { [railWidth] geometry in
+                    let frame = geometry.frame(in: .named(Self.railSpace))
+                    return CatalogDetailLayout.shouldLoadEpisodeArtwork(in: frame, railWidth: railWidth)
+                } action: { nearViewport = $0 }
                 .overlay {
                     if loading { ProgressView().tint(.white).padding(12).background(.black.opacity(0.5), in: Circle()) }
                 }
@@ -136,19 +149,13 @@ struct LocalCatalogEpisodeArtwork: View {
     let primary: URL?
     let fallback: URL?
     let headers: [String: String]
-    @State private var loaded: CGImage?
     var body: some View {
-        ZStack {
+        if let primary, primary != fallback {
+            PosterImage(url: primary, symbol: "play.rectangle",
+                        fallbackPoster: fallback.map { PosterResource(url: $0, headers: headers) })
+        } else {
             PosterImage(url: fallback, headers: headers, symbol: "play.rectangle")
-            if let loaded { Color.clear.overlay { Image(decorative: loaded, scale: 1).resizable().scaledToFill() } }
-        }.clipped()
-            .task(id: primary) {
-                loaded = nil
-                guard let primary, primary != fallback else { return }
-                let image = await TMDBArtwork.load(primary, maxPixels: 720)
-                guard !Task.isCancelled else { return }
-                loaded = image
-            }
+        }
     }
 }
 #endif

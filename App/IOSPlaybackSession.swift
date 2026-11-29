@@ -21,7 +21,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
     let engine = KSPlaybackEngine()
     private var fallbackToKS = false
     var preferredKernel: PlaybackKernel {
-        PlaybackKernel(rawValue: UserDefaults.standard.string(forKey: PlaybackKernel.preferenceKey) ?? "") ?? .ksPlayer
+        UserDefaults.standard.string(forKey: PlaybackKernel.preferenceKey).flatMap(PlaybackKernel.init(rawValue:)) ?? .defaultKernel
     }
     func chooseKernel(_ kernel: PlaybackKernel) {
         if preferredKernel == kernel, engine.usingAether == (kernel == .aether) { return }
@@ -983,7 +983,8 @@ private final class AudioServiceObservation: @unchecked Sendable {
         let prepared = try await MobileMediaServices.preparePlayable(next,
             cacheEnabled: UserDefaults.standard.object(forKey: "local.videoCache.enabled") as? Bool ?? true,
             sizeGB: max(1, min(4, UserDefaults.standard.integer(forKey: "local.videoCache.sizeGB"))),
-            adClean: UserDefaults.standard.object(forKey: "local.hlsAdClean") as? Bool ?? true, isLive: isLive)
+            adClean: UserDefaults.standard.object(forKey: "local.hlsAdClean") as? Bool ?? true, isLive: isLive,
+            quality: PlaybackQualityRegistry.selected(for: channel.url))
         return Prepared(url: prepared.url, headers: prepared.headers, owner: prepared.ownerID, backingURL: address,
                         audioURL: prepared.audioURL, audioHeaders: prepared.audioHeaders,
                         cacheIOURL: prepared.cacheIOURL, audioCacheIOURL: prepared.audioCacheIOURL)
@@ -1096,7 +1097,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
     static func server(_ host: String?) -> String {
         guard let host, !host.isEmpty, !["127.0.0.1", "localhost"].contains(host) else { return L10n.text("the video server") }; return host
     }
-    private static func rate(_ value: Double) -> String {
+    static func rate(_ value: Double) -> String {
         L10n.text("%@/s", ByteCountFormatter.string(fromByteCount: Int64(value.isFinite ? min(1e15, max(0, value)) : 0), countStyle: .file))
     }
     static func preparing(_ resume: Double?) -> String {

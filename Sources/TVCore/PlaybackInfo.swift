@@ -3,6 +3,11 @@ import Foundation
 /// Media measurements and display strings used by the player overlay, detail panel and badges.
 public struct PlaybackInfo: Equatable, Sendable {
     public static let key = "showsPlaybackInfo"
+    #if os(iOS)
+    public static let showsByDefault = true
+    #else
+    public static let showsByDefault = false
+    #endif
 
     /// The picture's display size in pixels.
     public var width = 0
@@ -10,6 +15,8 @@ public struct PlaybackInfo: Equatable, Sendable {
     public var frameRate: Double?
     /// The video format's four-character code ('hvc1', 'avc1', …).
     public var videoCodec: UInt32?
+    /// Codec reported by a decoder that exposes a name instead of a container FourCC.
+    public var videoCodecName: String?
     /// The video's transfer function (kCMFormatDescriptionExtension_TransferFunction), which tells HDR apart.
     public var transferFunction: String?
     public var audioCodec: UInt32?
@@ -36,7 +43,7 @@ public struct PlaybackInfo: Equatable, Sendable {
     /// "HEVC · 3840×2160 · 23.98 fps · HDR10"
     public var video: String? {
         var parts: [String] = []
-        var codec = videoCodec.map(Self.videoName)
+        var codec = videoCodec.map(Self.videoName) ?? videoCodecName?.uppercased()
         // Profile 8 rides on an hvc1 entry: its HDR10 base layer plus Dolby Vision's box.
         if let dolbyVisionProfile, let name = codec {
             codec = name.hasPrefix("Dolby Vision")
@@ -85,7 +92,7 @@ public struct PlaybackInfo: Equatable, Sendable {
     /// "24→60FPS" (#519); profile 7 played as its HDR10 base "DV P7→HDR10".
     public var badges: [String] {
         var tags: [String] = []
-        if let hardwareDecoding, videoCodec != nil { tags.append(hardwareDecoding ? "HW" : "SW") }
+        if let hardwareDecoding, videoCodec != nil || videoCodecName != nil { tags.append(hardwareDecoding ? "HW" : "SW") }
         let code = videoCodec.map(Self.fourCC)
         if let dolbyVisionProfile { tags.append("DV P\(dolbyVisionProfile)") }
         else if let code, Self.dolbyVision.contains(code) { tags.append("DV") }
@@ -93,6 +100,9 @@ public struct PlaybackInfo: Equatable, Sendable {
             tags.append(droppedDolbyVisionProfile.map { "DV P\($0)→" + range } ?? range)
         }
         if let code, let short = Self.shortVideoName(code) { tags.append(short) }
+        else if let name = videoCodecName, !name.isEmpty {
+            tags.append(name.lowercased() == "hevc" ? "H265" : name.uppercased())
+        }
         if let size = Self.sizeName(width: width, height: height) { tags.append(size) }
         if let frameRate, frameRate.isFinite, frameRate > 0 {
             let source = Self.roundedRate(frameRate)
