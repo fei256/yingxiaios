@@ -1,3 +1,5 @@
+Yingxia SDK compatibility modifications are provided in Aether-Xcode16.patch alongside this notice. Apply to the exact upstream tag below.
+
 AetherEngine 6.89.1 — https://github.com/superuser404notfound/AetherEngine/tree/6.89.1
 
 AetherEngine License

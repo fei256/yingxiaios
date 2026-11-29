@@ -116,6 +116,15 @@ if not native_inputs:
 (out / 'native-sha256-before.json').write_text(json.dumps(native_inputs, indent=2) + '\n')
 (out / 'build-command.json').write_text(json.dumps(config, indent=2) + '\n')
 env = dict(os.environ, NODE_MOBILE_DIR=config['node_mobile_dir'])
+checkout = root / 'build/SourcePackages/checkouts/AetherEngine'
+revision = subprocess.check_output(['git', '-C', checkout, 'rev-parse', 'HEAD'], text=True).strip()
+if revision != '72b0cec29007dfdffbedbb34d0527369d21c77e8':
+    raise SystemExit('Expected the pinned AetherEngine 6.89.1 source checkout')
+patch = root / 'App/Resources/Aether-Xcode16.patch'
+apply = ['git', '-C', checkout, 'apply']
+if subprocess.run([*apply, '--reverse', '--check', patch], capture_output=True).returncode:
+    subprocess.run([*apply, '--check', patch], check=True)
+    subprocess.run([*apply, patch], check=True)
 started = time.time()
 print(f'Building iOS IPA build {number}; log: {out / "archive.log"}', flush=True)
 with (out / 'archive.log').open('w') as log:
