@@ -198,6 +198,7 @@ export class MobileServices {
           .replaceAll(xml(audioURL), xml(`${audioURL}?cacheOnly=1`));
         this.playbackManifests.set(token, { id, manifest, cacheOnlyManifest });
         return { url: `${this.baseURL()}/playback/${token}.mpd`, headers: {}, ownerID: id, originalUrl: url, audioUrl: audio,
+          audioCacheUrl: audioURL, audioHeaders: params.audioHeaders || params.headers || {},
           indexedTracks: { video: !!videoIndex, audio: !!audioIndex } };
       }
       case 'playback.release': {

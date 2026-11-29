@@ -106,6 +106,31 @@ private final class ExternalSubtitleIndex: @unchecked Sendable {
     }
 }
 
+private struct EmbeddedASS {
+    private var header: String?
+    private var parser = AssParse()
+    private var active: [Int: (AetherPlayback.ASSEvent, SubtitlePart)] = [:]
+
+    mutating func render(_ caption: AetherPlayback.Captions) -> [SubtitlePart] {
+        if caption.header != header {
+            header = caption.header
+            active.removeAll()
+            parser = AssParse()
+            if let header { _ = parser.canParse(scanner: Scanner(string: header)) }
+        }
+        var next: [Int: (AetherPlayback.ASSEvent, SubtitlePart)] = [:]
+        let parts = caption.events.map { event -> SubtitlePart in
+            let part: SubtitlePart
+            if let match = active[event.id], match.0 == event { part = match.1 }
+            else { part = parser.embedded(event.raw, start: event.start, end: event.end) ?? SubtitlePart(event.start, event.end, event.raw) }
+            next[event.id] = (event, part)
+            return part
+        }
+        active = next
+        return parts
+    }
+}
+
 struct PlaybackChapter: Identifiable, Equatable {
     let id: Int
     let title: String
@@ -143,6 +168,8 @@ struct PlaybackChapter: Identifiable, Equatable {
     private(set) var audioSelection: String?
     private(set) var subtitleSelection: String?
     private(set) var secondarySubtitleSelection: String? = "no"
+    @PerceptionIgnored private var primaryASS = EmbeddedASS()
+    @PerceptionIgnored private var secondaryASS = EmbeddedASS()
     private(set) var subtitleDelay = 0.0
     private(set) var subtitleSourceTime = 0.0
     private(set) var secondarySubtitleSourceTime = 0.0
@@ -264,13 +291,17 @@ struct PlaybackChapter: Identifiable, Equatable {
                     guard let self else { done(false); return }
                     self.seekFromUser(to: self.position + offset, completion: done)
                 }
-                try await player.load(url: url, headers: headers, live: live, hls: hls, audioOnly: audioOnly, startPosition: startPosition, audio: self.audioSelection.flatMap(Int32.init))
+                let broadcast = PlaybackInputRoute.resolve(url: url, format: nil, separateAudio: false) == .networkStream
+                    ? try BroadcastInput(url: url, headers: headers) : nil
+                try await player.load(url: url, headers: headers, live: live, hls: hls, audioOnly: audioOnly, startPosition: startPosition, audio: self.audioSelection.flatMap(Int32.init), input: broadcast)
                 guard self.openID == opening, !Task.isCancelled else { return }
                 player.setVolume(self.muted || self.audioOff ? 0 : self.volume)
                 player.setAudioDelay(self.audioDelay)
                 if self.wantsPlaying { player.play(rate: min(self.speed, player.maximumRate)) } else { player.pause() }
                 while self.openID == opening && !Task.isCancelled {
                     if let failure = player.failure { self.onFinish?(PlaybackFailure(message: failure)); return }
+                    await player.sampleFirstOutput()
+                    guard self.openID == opening, !Task.isCancelled else { return }
                     self.sampleAether(player)
                     guard self.openID == opening else { return }
                     if player.ended {
@@ -372,7 +403,12 @@ struct PlaybackChapter: Identifiable, Equatable {
             }
         }
         let primary = player.subtitles(secondary: false, delay: subtitleDelay)
-        let lines = SubtitleStyle.lines(primary.lines)
+        subtitleSourceTime = player.sourceTime - subtitleDelay
+        let primaryParts = primaryASS.render(primary)
+        if primaryParts.map(ObjectIdentifier.init) != subtitleStyledParts.map(ObjectIdentifier.init) {
+            withMutation(keyPath: \.subtitleStyledParts) { subtitleStyledParts = primaryParts }
+        }
+        let lines = SubtitleStyle.lines(primary.lines + primaryParts.compactMap { $0.text?.string })
         if lines != subtitleLines { subtitleLines = lines }
         let pictures = bitmaps(primary.bitmaps, previous: subtitleBitmaps)
         if pictures != subtitleBitmaps { subtitleBitmaps = pictures; subtitleImages = pictures.map(\.image) }
@@ -385,8 +421,12 @@ struct PlaybackChapter: Identifiable, Equatable {
             secondarySubtitleImages = []; secondarySubtitleBitmaps = []
         } else {
             let secondary = player.subtitles(secondary: true, delay: subtitleDelay)
-            if !secondarySubtitleStyledParts.isEmpty { secondarySubtitleStyledParts = [] }
-            let lines = SubtitleStyle.lines(secondary.lines)
+            secondarySubtitleSourceTime = player.sourceTime - subtitleDelay
+            let parts = secondaryASS.render(secondary)
+            if parts.map(ObjectIdentifier.init) != secondarySubtitleStyledParts.map(ObjectIdentifier.init) {
+                withMutation(keyPath: \.secondarySubtitleStyledParts) { secondarySubtitleStyledParts = parts }
+            }
+            let lines = SubtitleStyle.lines(secondary.lines + parts.compactMap { $0.text?.string })
             if lines != secondarySubtitleLines { secondarySubtitleLines = lines }
             let pictures = bitmaps(secondary.bitmaps, previous: secondarySubtitleBitmaps)
             if pictures != secondarySubtitleBitmaps { secondarySubtitleBitmaps = pictures; secondarySubtitleImages = pictures.map(\.image) }
@@ -410,6 +450,8 @@ struct PlaybackChapter: Identifiable, Equatable {
         isReady = false; paused = true; buffering = false; wantsPlaying = false; hasPicture = false
         hasPresentedPicture = false
         externalSubtitleDocuments = [:]; externalSubtitleOrder = []
+        primaryASS = EmbeddedASS()
+        secondaryASS = EmbeddedASS()
         tracks = []; chapters = []; clearSubtitleOutput(); presentationSize = .zero
         bytesRead = 0; bitrate = 0; frameRate = 0; audioOff = false
         videoSelection = nil; audioSelection = nil; subtitleSelection = nil; secondarySubtitleSelection = "no"; subtitlePolicy = SubtitleTrackSelection(); suppliedChapters = []; playbackInfo = PlaybackInfo(); currentDecoder = "准备中"
@@ -585,6 +627,7 @@ struct PlaybackChapter: Identifiable, Equatable {
         if let aether { refreshAetherTracks(aether) }
     }
     func thumbnail(at time: Double) async -> CGImage? {
+        guard paused || (hasPicture && !buffering && bufferedPosition - position >= 3) else { return nil }
         guard time.isFinite, time >= 0, let reader = thumbnailReader, let identity = mediaID else { return nil }
         let image = await reader.image(at: time)
         guard mediaID == identity, thumbnailReader === reader else { return nil }

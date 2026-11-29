@@ -11,7 +11,7 @@ from source_layout import git_modes
 
 
 NATIVE_INPUTS = ('Scripts/', 'Vendor/', 'Runtime/PythonHost/', 'Config/Python/', 'Package.resolved')
-BUILD_SETTINGS = ('Config/', 'Package.swift', 'Package.resolved', 'project.yml')
+BUILD_SETTINGS = ('Config/', 'Packages/AetherEngine/Package.swift', 'Package.swift', 'Package.resolved', 'project.yml')
 
 
 def tracked_modes(root):

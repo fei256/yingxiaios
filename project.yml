@@ -195,8 +195,7 @@
       "path": "Packages/TVCore"
     },
     "AetherEngine": {
-      "url": "https://github.com/superuser404notfound/AetherEngine",
-      "exactVersion": "6.89.1"
+      "path": "Packages/AetherEngine"
     }
   },
   "targetTemplates": {

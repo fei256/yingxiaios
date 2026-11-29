@@ -1,0 +1,72 @@
+import XCTest
+import UIKit
+import Darwin
+import YingxiaAether
+
+// moving-tone.mp4 is a generated 14-second 160×96 H.264 test pattern with a 440 Hz AAC tone.
+final class AetherPlaybackTests: XCTestCase {
+    @MainActor
+    private func until(_ description: String, timeout: TimeInterval = 25,
+                       _ predicate: () async throws -> Bool) async throws {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if try await predicate() { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw NSError(domain: "AetherPlaybackChecks", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: description])
+    }
+
+    @MainActor
+    func testVideoProducesPictureAndSeeks() async throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "moving-tone", withExtension: "mp4"))
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let player = try AetherPlayback.make()
+        defer { player.stop(); window.isHidden = true }
+        host.view.addSubview(player.view)
+        player.view.frame = host.view.bounds
+        try await player.load(url: url, headers: [:], live: false, hls: false, audioOnly: false, startPosition: nil, audio: nil)
+        player.play(rate: 1)
+        try await until("No picture and advancing video clock on 16.1") {
+            await player.sampleFirstOutput()
+            return player.hasPicture && player.time > 0.35
+        }
+        XCTAssertFalse(player.audioOnlyRoute)
+        XCTAssertGreaterThan(player.size.width, 0)
+        XCTAssertFalse(player.audioTracks.isEmpty)
+        XCTAssertTrue(player.seekable)
+        var completed: Bool?
+        player.seek(to: 5) { completed = $0 }
+        try await until("Video seek failed to land") { completed != nil && player.time > 4.5 }
+        XCTAssertEqual(completed, true)
+        XCTAssertNil(player.failure)
+    }
+
+    @MainActor
+    func testAudioOnlyUsesTheAudioRouteAndAdvances() async throws {
+        let player = try AetherPlayback.make()
+        defer { player.stop() }
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "moving-tone", withExtension: "mp4"))
+        try await player.load(url: url, headers: [:], live: false, hls: false, audioOnly: true, startPosition: nil, audio: nil)
+        player.play(rate: 1)
+        try await until("No advancing audio-only clock") { player.ready && player.time > 0.35 }
+        XCTAssertTrue(player.audioOnlyRoute)
+        XCTAssertGreaterThan(player.duration, 8)
+        XCTAssertNil(player.failure)
+    }
+
+    func testPackagedFilterRegistry() throws {
+        let folder = try XCTUnwrap(Bundle.main.privateFrameworksURL)
+        let runtime = folder.appendingPathComponent("AetherLibavfilter.framework/AetherLibavfilter")
+        let handle = try XCTUnwrap(dlopen(runtime.path, RTLD_NOW | RTLD_LOCAL))
+        defer { dlclose(handle) }
+        typealias FindFilter = @convention(c) (UnsafePointer<CChar>) -> OpaquePointer?
+        let lookup = unsafeBitCast(try XCTUnwrap(dlsym(handle, "avfilter_get_by_name")), to: FindFilter.self)
+        for name in ["buffer", "buffersink", "bwdif"] {
+            XCTAssertNotNil(name.withCString { lookup($0) }, "Missing filter in simulator runtime: \(name)")
+        }
+    }
+}

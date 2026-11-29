@@ -87,6 +87,14 @@ TVMInput *tvm_open(void *context, TVMReadFunction read, TVMInterruptFunction int
 TVMInput *tvm_open_dash(const char *url, void *context, TVMInterruptFunction interrupted,
                         char *error, int errorSize);
 void tvm_close(TVMInput *input);
+
+/// A cancellable packet-copy bridge for broadcast protocols. One demux reader owns read calls.
+typedef struct TVMBroadcast TVMBroadcast;
+TVMBroadcast *tvm_broadcast_create(const char *url, const char *headers);
+int tvm_broadcast_read(TVMBroadcast *source, uint8_t *dst, int size);
+void tvm_broadcast_cancel(TVMBroadcast *source);
+void tvm_broadcast_free(TVMBroadcast *source);
+
 /// The demuxer's name (matroska,webm / avi / flv / asf / rm / mpegts / mpeg / mov,mp4,... / ogg).
 const char *tvm_format(const TVMInput *input);
 /// Microseconds, -1 when unknown.

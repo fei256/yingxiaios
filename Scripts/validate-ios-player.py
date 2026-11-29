@@ -66,13 +66,6 @@ protocols = {name: linked(symbol) for name, symbol in {
 for name, present in protocols.items():
     if not present:
         errors.append(f'Missing linked media protocol: {name}')
-filters = {name: linked(symbol) for name, symbol in {
-    'interlace detection': 'ff_vf_idet', 'deinterlace': 'ff_vf_yadif',
-    'video input': 'ff_vsrc_buffer', 'video output': 'ff_vsink_buffer',
-}.items()}
-for name, present in filters.items():
-    if not present:
-        errors.append(f'Missing linked playback filter: {name}')
 ksplayer = any(name in live for name in ('KSMEPlayer', 'KSPlaybackEngine', 'KSPlayer.build/', 'FFmpegKit.build/'))
 if ksplayer:
     errors.append('Legacy playback objects are linked into the iOS app')
@@ -130,12 +123,19 @@ for relative in ['lx/lx.js', 'music/prelude.js']:
     if not music_assets[relative]:
         errors.append(f'Packaged music adapter differs from source or is missing: {relative}')
 bridge = app / 'Frameworks/YingxiaAether.framework/YingxiaAether'
+imports = ''
 aether_bound = False
 if bridge.is_file():
     imports = subprocess.check_output(['xcrun', 'nm', '-m', str(bridge)], text=True)
     aether_bound = bool(re.search(r'\(undefined\).* _avcodec_open2 \(from AetherLibavcodec\)', imports))
 if not aether_bound:
     errors.append('YingxiaAether must import avcodec_open2 from AetherLibavcodec')
+filter_bindings = {symbol: bool(re.search(
+    r'\(undefined\).* _' + symbol + r' \(from AetherLibavfilter\)', imports))
+    for symbol in ('avfilter_get_by_name', 'av_buffersrc_add_frame_flags', 'av_buffersink_get_frame')}
+for symbol, present in filter_bindings.items():
+    if not present:
+        errors.append('YingxiaAether must import ' + symbol + ' from AetherLibavfilter')
 bridge_map = output / 'ios-aether-linkmap.txt'
 bridge_live = bridge_map.read_text(errors='replace').split('# Dead Stripped Symbols:')[0] if bridge_map.is_file() else ''
 dolby_conversion = {symbol: bool(re.search(r'(?m)^0x[0-9A-Fa-f]+\s+0x[0-9A-Fa-f]+\s+\[\s*\d+\]\s+_' + symbol + r'\s*$', bridge_live))
@@ -154,7 +154,7 @@ report = {
     'validation_kind': 'linked-binary inspection; no device runtime execution',
     'ksplayer_linked': ksplayer, 'aether_ffmpeg_binding_verified': aether_bound,
     'static_ffmpeg_scope': 'TVMedia input adapter functions; codec presence is not device playback verification',
-    'decoders': codecs, 'demuxers': formats, 'protocols': protocols, 'filters': filters, 'disc_reader': disc,
+    'decoders': codecs, 'demuxers': formats, 'protocols': protocols, 'aether_filter_bindings': filter_bindings, 'disc_reader': disc,
     'avs_native_implementations': avs,
     'dolby_p7_to_p81': dolby_conversion,
     'offline_speech': {'linked_symbols': asr_symbols, 'model_manifest_matches': asr_manifest_matches,

@@ -192,6 +192,17 @@ final class AssParse {
                 end = 0
             }
         }
+        return makePart(dic, start: start, end: end)
+    }
+
+    func embedded(_ event: String, start: Double, end: Double) -> SubtitlePart? {
+        let fields = event.split(separator: ",", maxSplits: 8, omittingEmptySubsequences: false)
+        guard fields.count == 9, Int(fields[0]) != nil else { return nil }
+        let names = ["ReadOrder", "Layer", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text"]
+        return makePart(Dictionary(uniqueKeysWithValues: zip(names, fields.map(String.init))), start: start, end: end)
+    }
+
+    private func makePart(_ dic: [String: String], start: Double, end: Double) -> SubtitlePart? {
         var attributes: [NSAttributedString.Key: Any]?
         var textPosition: TextPosition
         if let style = dic["Style"], let assStyle = styleMap[style] {
@@ -309,9 +320,6 @@ extension String {
                     let color = scanner.scanUpToCharacters(from: .newlines).flatMap(UIColor.init(assColor:))
                     if char == "1" {
                         attributes[.foregroundColor] = color
-                    } else if char == "2" {
-                        // 还不知道这个要设置到什么颜色上
-//                        attributes[.backgroundColor] = color
                     } else if char == "3" {
                         attributes[.strokeColor] = color
                     } else if char == "4" {

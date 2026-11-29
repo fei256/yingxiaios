@@ -1,7 +1,23 @@
 import AVKit
 import UIKit
 import Combine
+import CoreText
 @_implementationOnly import AetherEngine
+
+public protocol AetherStreamInput: AnyObject, Sendable {
+    func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32
+    func cancel()
+}
+
+private final class BroadcastReader: IOReader {
+    let input: any AetherStreamInput
+    init(_ input: any AetherStreamInput) { self.input = input }
+    func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { input.read(buffer, size: size) }
+    func seek(offset: Int64, whence: Int32) -> Int64 { -1 }
+    func cancel() { input.cancel() }
+    func close() { input.cancel() }
+    var discImageProbeEnabled: Bool { false }
+}
 
 /// The app links only this dynamic framework. Keep package and FFmpeg types inside it.
 @MainActor
@@ -22,6 +38,20 @@ public final class AetherPlayback: NSObject {
         }
     }
 
+    public struct ASSEvent: Equatable {
+        public let id: Int
+        public let start: Double
+        public let end: Double
+        public let raw: String
+    }
+
+    public struct Captions {
+        public var lines: [String] = []
+        public var bitmaps: [Bitmap] = []
+        public var events: [ASSEvent] = []
+        public var header: String?
+    }
+
     public struct Bitmap {
         public let id: Int
         public let image: CGImage
@@ -35,7 +65,11 @@ public final class AetherPlayback: NSObject {
     private var seekTask: Task<Void, Never>?
     private weak var pipLayer: CALayer?
     private weak var previousHost: UIView?
+    private var streamInput: (any AetherStreamInput)?
     private var stopped = false
+    private var primarySubtitle: Int?
+    private var secondarySubtitle: Int?
+    private var registeredFonts: [CGFont] = []
     public private(set) var pipController: AVPictureInPictureController?
     public var onSetPlaying: ((Bool) -> Void)?
     public var onSkip: ((Double, @escaping (Bool) -> Void) -> Void)?
@@ -43,13 +77,23 @@ public final class AetherPlayback: NSObject {
     public var time: Double { engine.currentTime }
     public var sourceTime: Double { engine.sourceTime }
     public var maximumRate: Float { engine.maxSupportedRate }
-    public private(set) var seekable = false
+    public var seekable: Bool {
+        if engine.isLive { return engine.seekableLiveRange != nil }
+        if let probed = engine.probedSourceIsSeekable { return probed }
+        return engine.currentAVPlayerItem?.seekableTimeRanges.isEmpty == false
+    }
     public var duration: Double { engine.duration }
     public var sourceBytesRead: Int64 { engine.liveTelemetry?.demuxerBytesFetched ?? 0 }
     public var buffered: Double { engine.bufferedPosition }
     public var ready: Bool { engine.isSessionReady }
     public var buffering: Bool { engine.isBuffering || engine.state == .loading }
-    public var hasPicture: Bool { engine.hasFirstFrameReadyForDisplay || (ready && engine.videoRoute == .audio) }
+    public private(set) var hasPicture = false
+    public var audioOnlyRoute: Bool { engine.videoRoute == .audio }
+    public func sampleFirstOutput() async {
+        guard !hasPicture, !stopped else { return }
+        let available = audioOnlyRoute ? ready : await engine.hasVideoOutput()
+        if !stopped { hasPicture = available }
+    }
     public var systemPlaying: Bool? {
         switch engine.state {
         case .playing: return true
@@ -93,27 +137,39 @@ public final class AetherPlayback: NSObject {
         engine.bind(view: surface)
     }
 
-    public func load(url: URL, headers: [String: String], live: Bool, hls: Bool, audioOnly: Bool, startPosition: Double?, audio: Int32?) async throws {
+    public func load(url: URL, headers: [String: String], live: Bool, hls: Bool, audioOnly: Bool, startPosition: Double?, audio: Int32?, input: (any AetherStreamInput)? = nil) async throws {
         var options = LoadOptions()
         options.httpHeaders = headers
         options.isLive = live
         options.audioOnly = audioOnly
         options.nativeRemoteHLS = hls && !url.isFileURL
         options.prepareNativeSubtitles = true
+        options.preserveASSMarkup = true
         options.autoplay = false
-        let probe = try await engine.load(url: url, startPosition: startPosition, options: options, audioSourceStreamIndex: audio)
+        streamInput = input
+        let source: MediaSource = input.map { .custom(BroadcastReader($0), formatHint: "mpegts") } ?? .url(url)
+        let probe = try await engine.load(source: source, startPosition: startPosition, options: options, audioSourceStreamIndex: audio)
         if stopped {
             engine.stop(resetDisplayCriteria: false, finalTeardown: false)
             throw CancellationError()
         }
         try Task.checkCancellation()
+        var remainingFontBytes = 32 * 1024 * 1024
+        for font in engine.fontAttachments where !font.data.isEmpty && font.data.count <= remainingFontBytes {
+            remainingFontBytes -= font.data.count
+            if let provider = CGDataProvider(data: font.data as CFData), let face = CGFont(provider),
+               CTFontManagerRegisterGraphicsFont(face, nil) { registeredFonts.append(face) }
+        }
         probeFrameRate = probe?.videoFrameRate
         probeCodec = probe?.videoCodecName
-        seekable = !live
     }
 
     public func stop() {
         stopped = true
+        streamInput?.cancel()
+        streamInput = nil
+        for font in registeredFonts { CTFontManagerUnregisterGraphicsFont(font, nil) }
+        registeredFonts.removeAll()
         seekObserver = nil
         seekTask?.cancel()
         pipController?.stopPictureInPicture()
@@ -129,25 +185,35 @@ public final class AetherPlayback: NSObject {
     public func selectAudio(_ index: Int) { engine.selectAudioTrack(index: index) }
     public func selectSubtitle(_ index: Int?, secondary: Bool) {
         if secondary {
+            secondarySubtitle = index
             if let index { engine.selectSecondarySubtitleTrack(index: index) } else { engine.clearSecondarySubtitle() }
         } else {
+            primarySubtitle = index
             if let index { engine.selectSubtitleTrack(index: index) } else { engine.clearSubtitle() }
         }
     }
 
-    public func subtitles(secondary: Bool, delay: Double) -> (lines: [String], bitmaps: [Bitmap]) {
+    public func subtitles(secondary: Bool, delay: Double) -> Captions {
         let time = sourceTime - delay
         let cues = secondary ? engine.secondarySubtitleCues : engine.subtitleCues
-        var lines: [String] = [], images: [Bitmap] = []
+        let index = secondary ? secondarySubtitle : primarySubtitle
+        let track = engine.subtitleTracks.first { $0.id == index }
+        let styled = ["ass", "ssa"].contains(track?.codec.lowercased() ?? "")
+        var result = Captions()
+        result.header = track?.assHeader
         for cue in cues where cue.startTime <= time && time < cue.endTime {
-            if let text = cue.text { lines.append(text) }
+            if let text = cue.text {
+                if styled {
+                    result.events.append(ASSEvent(id: cue.id, start: cue.startTime, end: cue.endTime, raw: text))
+                } else { result.lines.append(text) }
+            }
             if case .image(let image) = cue.body {
                 let canvas = image.canvasSize == .zero ? size : image.canvasSize
                 let origin = CGPoint(x: image.position.minX * canvas.width, y: image.position.minY * canvas.height)
-                images.append(Bitmap(id: cue.id, image: image.cgImage, origin: origin, canvas: canvas))
+                result.bitmaps.append(Bitmap(id: cue.id, image: image.cgImage, origin: origin, canvas: canvas))
             }
         }
-        return (lines, images)
+        return result
     }
 
     public func seek(to target: Double, completion: @escaping (Bool) -> Void) {
