@@ -1,25 +1,26 @@
+#if os(iOS)
 import Foundation
 
 /// Bounded ASS cue motion/fade evaluated on the player's media clock. Coordinates use the script's PlayRes.
-public struct ASSAnimation: Sendable, Equatable {
-    public struct Point: Sendable, Equatable {
-        public let x, y: Double
-        public init(x: Double, y: Double) { self.x = x; self.y = y }
+struct ASSAnimation: Sendable, Equatable {
+    struct Point: Sendable, Equatable {
+        let x, y: Double
+        init(x: Double, y: Double) { self.x = x; self.y = y }
     }
     private var origin: Point?
     private var target: Point?
     private var from = 0.0
     private var until: Double?
     private var fadeIn = 0.0, fadeOut = 0.0
-    public init() {}
+    init() {}
     /// Cue presence is selected by the timeline. Only rendered motion/fades
     /// need another UI clock publication while the same cue remains active.
-    public var requiresContinuousTime: Bool { target != nil || fadeIn > 0 || fadeOut > 0 }
+    var requiresContinuousTime: Bool { target != nil || fadeIn > 0 || fadeOut > 0 }
     /// ASS v4+ writes true as -1; tolerate files using 1 and reject malformed fields.
     static func styleFlag(_ value: String?) -> Bool { value.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.map { $0 != 0 } ?? false }
     private static let blocks = try! NSRegularExpression(pattern: #"\{([^}]*)\}"#)
     private static let tags = try! NSRegularExpression(pattern: #"\\(pos|move|fad)\(([^)]*)\)"#)
-    public static func parse(_ text: String) -> Self {
+    static func parse(_ text: String) -> Self {
         var value = Self()
         let source = String(text.prefix(65536)) as NSString
         for block in blocks.matches(in: source as String, range: NSRange(location: 0, length: source.length)).prefix(128) {
@@ -45,7 +46,7 @@ public struct ASSAnimation: Sendable, Equatable {
         }
         return value
     }
-    public func position(at age: Double, duration: Double) -> Point? {
+    func position(at age: Double, duration: Double) -> Point? {
         guard let origin else { return nil }
         guard let target else { return origin }
         // Decoder cues can have an unknown end until their replacement arrives. An untimed move
@@ -55,7 +56,7 @@ public struct ASSAnimation: Sendable, Equatable {
         let fraction = end <= from ? (age >= end ? 1.0 : 0) : min(1, max(0, (age - from) / (end - from)))
         return Point(x: origin.x + (target.x - origin.x) * fraction, y: origin.y + (target.y - origin.y) * fraction)
     }
-    public func opacity(at age: Double, duration: Double) -> Double {
+    func opacity(at age: Double, duration: Double) -> Double {
         guard age.isFinite, !duration.isNaN, duration >= 0, age >= 0, age <= duration else { return 0 }
         let entering = fadeIn > 0 ? min(1, age / fadeIn) : 1
         let leaving = fadeOut > 0 && duration.isFinite ? min(1, max(0, (duration - age) / fadeOut)) : 1
@@ -65,14 +66,14 @@ public struct ASSAnimation: Sendable, Equatable {
 
 /// Cue-specific positioning intent. A style's alignment alone can be inherited or malformed;
 /// explicit override tags and named sign/effect styles identify coordinates worth preserving.
-public enum ASSPositionIntent {
+enum ASSPositionIntent {
     private static let blocks = try! NSRegularExpression(pattern: #"\{([^}]*)\}"#)
     private static let positions = try! NSRegularExpression(pattern: #"\\(?:pos|move)\s*\("#)
     private static let alignment = try! NSRegularExpression(pattern: #"\\an([1-9])(?:\\|$)"#)
     private static let drawing = try! NSRegularExpression(pattern: #"\\p[1-9]"#)
     private static let named = try! NSRegularExpression(pattern: #"(?:^|[^a-z])(?:signs?|titles?|credits?|logo|staff|typeset|karaoke|lyrics?|opening|ending)(?:$|[^a-z])"#)
 
-    public static func isAuthored(text: String, style: String?, effect: String?, specialAlignment: Bool) -> Bool {
+    static func isAuthored(text: String, style: String?, effect: String?, specialAlignment: Bool) -> Bool {
         let value = String(text.prefix(65536)) as NSString
         for block in blocks.matches(in: value as String, range: NSRange(location: 0, length: value.length)).prefix(128) {
             let tags = value.substring(with: block.range(at: 1)) as NSString
@@ -89,3 +90,5 @@ public enum ASSPositionIntent {
             ["标牌", "标题", "片头", "片尾", "注释", "歌词", "招牌", "特效"].contains { style.contains($0) }
     }
 }
+
+#endif

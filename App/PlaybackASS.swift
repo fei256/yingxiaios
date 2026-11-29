@@ -1,48 +1,122 @@
-//
-//  KSParseProtocol.swift
-//  KSPlayer-7de52535
-//
-//  Created by kintan on 2018/8/7.
-//
+// ASS layout and parsing adapted from KSPlayer by kintan. GPL-3.0; see ThirdPartyNotices.txt.
+#if os(iOS)
 import Foundation
 import SwiftUI
-#if !canImport(UIKit)
-import AppKit
-#else
-import UIKit
-#endif
-public protocol KSParseProtocol {
-    func canParse(scanner: Scanner) -> Bool
-    func parsePart(scanner: Scanner) -> SubtitlePart?
-}
+@preconcurrency import UIKit
 
-public extension KSOptions {
-    static var subtitleParses: [KSParseProtocol] = [AssParse(), VTTParse(), SrtParse()]
-}
+class SubtitlePart: CustomStringConvertible, Identifiable {
+    var start: TimeInterval
+    var end: TimeInterval
+    var origin: CGPoint = .zero
+    let text: NSAttributedString?
+    var image: UIImage?
+    var textPosition: TextPosition?
+    /// ASS script coordinates used to scale its authored font and margins to the current picture.
+    var canvasSize: CGSize = .zero
+    /// True for explicit positioning overrides or a recognized authored sign/effect cue.
+    var usesAuthoredPosition = false
+    var animation = ASSAnimation()
+    var description: String {
+        "Subtile Group ==========\nstart: \(start)\nend:\(end)\ntext:\(String(describing: text))"
+    }
 
-public extension String {}
+    convenience init(_ start: TimeInterval, _ end: TimeInterval, _ string: String) {
+        var text = string
+        text = text.trimmingCharacters(in: .whitespaces)
+        text = text.replacingOccurrences(of: "\r", with: "")
+        self.init(start, end, attributedString: NSAttributedString(string: text))
+    }
 
-public extension KSParseProtocol {
-    func parse(scanner: Scanner) -> [SubtitlePart] {
-        var groups = [SubtitlePart]()
-
-        while !scanner.isAtEnd {
-            if let group = parsePart(scanner: scanner) {
-                groups.append(group)
-            }
-        }
-        groups = groups.mergeSortBottomUp { $0 < $1 }
-        return groups
+    init(_ start: TimeInterval, _ end: TimeInterval, attributedString: NSAttributedString?) {
+        self.start = start
+        self.end = end
+        text = attributedString
     }
 }
 
-public class AssParse: KSParseProtocol {
-    public init() {}
+struct TextPosition {
+    var verticalAlign: VerticalAlignment = .bottom
+    var horizontalAlign: HorizontalAlignment = .center
+    var leftMargin: CGFloat = 0
+    var rightMargin: CGFloat = 0
+    var verticalMargin: CGFloat = 10
+    var edgeInsets: EdgeInsets {
+        var edgeInsets = EdgeInsets()
+        if verticalAlign == .bottom {
+            edgeInsets.bottom = verticalMargin
+        } else if verticalAlign == .top {
+            edgeInsets.top = verticalMargin
+        }
+        if horizontalAlign == .leading {
+            edgeInsets.leading = leftMargin
+        }
+        if horizontalAlign == .trailing {
+            edgeInsets.trailing = rightMargin
+        }
+        return edgeInsets
+    }
+
+    mutating func ass(alignment: String?) {
+        switch alignment {
+        case "1":
+            verticalAlign = .bottom
+            horizontalAlign = .leading
+        case "2":
+            verticalAlign = .bottom
+            horizontalAlign = .center
+        case "3":
+            verticalAlign = .bottom
+            horizontalAlign = .trailing
+        case "4":
+            verticalAlign = .center
+            horizontalAlign = .leading
+        case "5":
+            verticalAlign = .center
+            horizontalAlign = .center
+        case "6":
+            verticalAlign = .center
+            horizontalAlign = .trailing
+        case "7":
+            verticalAlign = .top
+            horizontalAlign = .leading
+        case "8":
+            verticalAlign = .top
+            horizontalAlign = .center
+        case "9":
+            verticalAlign = .top
+            horizontalAlign = .trailing
+        default:
+            break
+        }
+    }
+}
+
+extension SubtitlePart: Comparable {
+    static func == (left: SubtitlePart, right: SubtitlePart) -> Bool {
+        if left.start == right.start, left.end == right.end {
+            return true
+        } else {
+            return false
+        }
+    }
+
+    static func < (left: SubtitlePart, right: SubtitlePart) -> Bool {
+        if left.start < right.start {
+            return true
+        } else {
+            return false
+        }
+    }
+}
+
+
+final class AssParse {
+    init() {}
     private var styleMap = [String: ASSStyle]()
     private var eventKeys = ["Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text"]
     private var playResX = Float(0.0)
     private var playResY = Float(0.0)
-    public func canParse(scanner: Scanner) -> Bool {
+    func canParse(scanner: Scanner) -> Bool {
         guard scanner.scanString("[Script Info]") != nil else {
             return false
         }
@@ -91,7 +165,7 @@ public class AssParse: KSParseProtocol {
     // Dialogue: 0,0:12:37.73,0:12:38.83,Aki Default,,0,0,0,,{\be8}原来如此
     // ffmpeg 软解的字幕
     // 875,,Default,NTP,0000,0000,0000,!Effect,- 你们两个别冲这么快\\N- 我会取消所有行程尽快赶过去
-    public func parsePart(scanner: Scanner) -> SubtitlePart? {
+    func parsePart(scanner: Scanner) -> SubtitlePart? {
         let isDialogue = scanner.scanString("Dialogue") != nil
         var dic = [String: String]()
         for i in 0 ..< eventKeys.count {
@@ -150,7 +224,7 @@ public class AssParse: KSParseProtocol {
     }
 }
 
-public struct ASSStyle {
+struct ASSStyle {
     let attrs: [NSAttributedString.Key: Any]
     let textPosition: TextPosition
 }
@@ -159,7 +233,7 @@ public struct ASSStyle {
 extension String {
     func build(textPosition: inout TextPosition, attributed: [NSAttributedString.Key: Any]? = nil) -> NSAttributedString {
         let lineCodes = splitStyle()
-        let attributedStr = NSMutableAttributedString()
+        let attributedStr = NSMutableAttributedString(string: "")
         var attributed = attributed ?? [:]
         for lineCode in lineCodes {
             attributedStr.append(lineCode.0.parseStyle(attributes: &attributed, style: lineCode.1, textPosition: &textPosition))
@@ -259,7 +333,7 @@ extension String {
     }
 }
 
-public extension [String: String] {
+extension [String: String] {
     func parseASSStyle() -> ASSStyle {
         var attributes: [NSAttributedString.Key: Any] = [:]
         if let fontName = self["Fontname"], let fontSize = self["Fontsize"].flatMap(Double.init) {
@@ -272,17 +346,13 @@ public extension [String: String] {
                 let matrix = CGAffineTransform(rotationAngle: radians)
                 #endif
                 let fontDescriptor = UIFontDescriptor(name: fontName, matrix: matrix)
-                font = UIFont(descriptor: fontDescriptor, size: fontSize) ?? font
+                font = UIFont(descriptor: fontDescriptor, size: fontSize)
             }
             attributes[.font] = font
         }
         // 创建字体样式
         if let assColor = self["PrimaryColour"] {
             attributes[.foregroundColor] = UIColor(assColor: assColor)
-        }
-        // 还不知道这个要设置到什么颜色上
-        if let assColor = self["SecondaryColour"] {
-//            attributes[.backgroundColor] = UIColor(assColor: assColor)
         }
         let bold = ASSAnimation.styleFlag(self["Bold"]), italic = ASSAnimation.styleFlag(self["Italic"])
         if bold || italic {
@@ -305,17 +375,6 @@ public extension [String: String] {
         if self["StrikeOut"] == "1" {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         }
-
-//        if let scaleX = self["ScaleX"].flatMap(Double.init), scaleX != 100 {
-//            attributes[.expansion] = scaleX / 100.0
-//        }
-//        if let scaleY = self["ScaleY"].flatMap(Double.init), scaleY != 100 {
-//            attributes[.baselineOffset] = scaleY - 100.0
-//        }
-
-//        if let spacing = self["Spacing"].flatMap(Double.init) {
-//            attributes[.kern] = CGFloat(spacing)
-//        }
 
         if self["BorderStyle"] == "1" {
             if let strokeWidth = self["Outline"].flatMap(Double.init), strokeWidth > 0 {
@@ -348,101 +407,40 @@ public extension [String: String] {
         }
         return ASSStyle(attrs: attributes, textPosition: textPosition)
     }
-    // swiftlint:enable cyclomatic_complexity
 }
 
-public class VTTParse: KSParseProtocol {
-    public func canParse(scanner: Scanner) -> Bool {
-        let result = scanner.scanString("WEBVTT")
-        if result != nil {
-            scanner.charactersToBeSkipped = nil
-            return true
-        } else {
-            return false
-        }
-    }
 
-    /**
-     00:00.430 --> 00:03.380
-     简中封装 by Q66
-     */
-    public func parsePart(scanner: Scanner) -> SubtitlePart? {
-        var timeStrs: String?
-        repeat {
-            timeStrs = scanner.scanUpToCharacters(from: .newlines)
-            _ = scanner.scanCharacters(from: .newlines)
-        } while !(timeStrs?.contains("-->") ?? false) && !scanner.isAtEnd
-        guard let timeStrs else {
+private extension String {
+    func parseDuration() -> Double {
+        let fields = trimmingCharacters(in: .whitespaces).split(separator: ":")
+        return fields.reduce(0) { $0 * 60 + (Double($1.replacingOccurrences(of: ",", with: ".")) ?? 0) }
+    }
+}
+
+private extension UIColor {
+    convenience init?(assColor: String) {
+        var colorString = assColor
+        // 移除颜色字符串中的前缀 &H 和后缀 &
+        if colorString.hasPrefix("&H") {
+            colorString = String(colorString.dropFirst(2))
+        }
+        if colorString.hasSuffix("&") {
+            colorString = String(colorString.dropLast())
+        }
+        if let hex = Scanner(string: colorString).scanInt(representation: .hexadecimal) {
+            self.init(abgr: hex)
+        } else {
             return nil
         }
-        let timeArray: [String] = timeStrs.components(separatedBy: "-->")
-        if timeArray.count == 2 {
-            let startString = timeArray[0]
-            let endString = timeArray[1]
-            _ = scanner.scanCharacters(from: .newlines)
-            var text = ""
-            var newLine: String? = nil
-            repeat {
-                if let str = scanner.scanUpToCharacters(from: .newlines) {
-                    text += str
-                }
-                newLine = scanner.scanCharacters(from: .newlines)
-                if newLine == "\n" || newLine == "\r\n" {
-                    text += "\n"
-                }
-            } while newLine == "\n" || newLine == "\r\n"
-            var textPosition = TextPosition()
-            return SubtitlePart(startString.parseDuration(), endString.parseDuration(), attributedString: text.build(textPosition: &textPosition))
-        }
-        return nil
-    }
-}
-
-public class SrtParse: KSParseProtocol {
-    public func canParse(scanner: Scanner) -> Bool {
-        let result = scanner.string.contains(" --> ")
-        if result {
-            scanner.charactersToBeSkipped = nil
-        }
-        return result
     }
 
-    /**
-     45
-     00:02:52,184 --> 00:02:53,617
-     {\an4}慢慢来
-     */
-    public func parsePart(scanner: Scanner) -> SubtitlePart? {
-        var decimal: String?
-        repeat {
-            decimal = scanner.scanUpToCharacters(from: .newlines)
-            _ = scanner.scanCharacters(from: .newlines)
-            // Stop once the sequence number is found, or once the scanner can no longer
-            // advance. Without the `!scanner.isAtEnd` guard a non-numeric trailing line
-            // (or a truncated cue) makes both scans return nil without advancing, so the
-            // loop would spin forever.
-        } while decimal.flatMap(Int.init) == nil && !scanner.isAtEnd
-        let startString = scanner.scanUpToString("-->")
-        // skip spaces and newlines by default.
-        _ = scanner.scanString("-->")
-        if let startString,
-           let endString = scanner.scanUpToCharacters(from: .newlines)
-        {
-            _ = scanner.scanCharacters(from: .newlines)
-            var text = ""
-            var newLine: String? = nil
-            repeat {
-                if let str = scanner.scanUpToCharacters(from: .newlines) {
-                    text += str
-                }
-                newLine = scanner.scanCharacters(from: .newlines)
-                if newLine == "\n" || newLine == "\r\n" {
-                    text += "\n"
-                }
-            } while newLine == "\n" || newLine == "\r\n"
-            var textPosition = TextPosition()
-            return SubtitlePart(startString.parseDuration(), endString.parseDuration(), attributedString: text.build(textPosition: &textPosition))
-        }
-        return nil
+    convenience init(abgr hex: Int) {
+        let alpha = 1 - (CGFloat(hex >> 24 & 0xFF) / 255)
+        let blue = CGFloat((hex >> 16) & 0xFF)
+        let green = CGFloat((hex >> 8) & 0xFF)
+        let red = CGFloat(hex & 0xFF)
+        self.init(red: red / 255.0, green: green / 255.0, blue: blue / 255.0, alpha: alpha)
     }
+
 }
+#endif

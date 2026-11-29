@@ -27,7 +27,7 @@ import UIKit
 @MainActor final class ExternalDisplay {
     static let shared = ExternalDisplay()
 
-    private weak var engine: KSPlaybackEngine?
+    private weak var engine: PlaybackEngine?
     private var window: UIWindow?
     private var picture: ExternalDisplayViewController?
     private var sceneNotifications: [NSObjectProtocol] = []
@@ -42,7 +42,7 @@ import UIKit
     }
 
     /// The player screen appeared: put its picture on the display, if one is connected.
-    func attach(_ engine: KSPlaybackEngine) {
+    func attach(_ engine: PlaybackEngine) {
         self.engine = engine
         refresh()
     }
@@ -50,7 +50,7 @@ import UIKit
     /// The player screen closed: the external window goes away. From iOS 27 the accessory is unregistered too
     /// (`ExternalDisplayAccessoryController`), so the system takes the display back; on earlier systems the
     /// app keeps the display's scene and it shows black until the next video.
-    func detach(_ engine: KSPlaybackEngine) {
+    func detach(_ engine: PlaybackEngine) {
         guard self.engine === engine else { return }
         self.engine = nil
         engine.showOnExternalDisplay(nil)

@@ -26,7 +26,16 @@ final class RemuxSession: @unchecked Sendable {
     /// ahead stay within half the memory budget that already holds the ones played.
     static let ahead: Int64 = 60_000_000
     let id = UUID().uuidString.lowercased()
-    let source: RemuxSource
+    enum Input {
+        case bytes(RemuxSource)
+        case dash(URL)
+    }
+
+    private let inputSource: Input
+    var source: RemuxSource? {
+        if case .bytes(let source) = inputSource { return source }
+        return nil
+    }
     private(set) var plan: RemuxPlan!
     private(set) var master = ""
     private(set) var playlists: [Int: String] = [:]
@@ -63,8 +72,10 @@ final class RemuxSession: @unchecked Sendable {
 
     private struct Key: Hashable { var track: Int, segment: Int }
 
-    init(source: RemuxSource) {
-        self.source = source
+    convenience init(source: RemuxSource) { self.init(input: .bytes(source)) }
+
+    init(input: Input) {
+        self.inputSource = input
         budget = Int(min(max(ProcessInfo.processInfo.physicalMemory / 24, 96 << 20), 384 << 20))
     }
 
@@ -245,8 +256,7 @@ final class RemuxSession: @unchecked Sendable {
         for segment in segments.values where segment.state != .done { segment.fail() }
         segments.removeAll()
         condition.unlock()
-        let source = source
-        Task { await source.close() }
+        if let source { Task { await source.close() } }
     }
 
     private var context: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
@@ -254,7 +264,14 @@ final class RemuxSession: @unchecked Sendable {
     private func start() throws {
         let began = Date()
         var error = [CChar](repeating: 0, count: 256)
-        guard let input = tvm_open(context, remuxRead, remuxInterrupted, source.length, &error, Int32(error.count)) else {
+        let opened: OpaquePointer?
+        switch inputSource {
+        case .bytes(let source):
+            opened = tvm_open(context, remuxRead, remuxInterrupted, source.length, &error, Int32(error.count))
+        case .dash(let url):
+            opened = tvm_open_dash(url.absoluteString, context, remuxInterrupted, &error, Int32(error.count))
+        }
+        guard let input = opened else {
             throw TVError.unsupported(Self.message(error))
         }
         self.input = input
@@ -278,7 +295,7 @@ final class RemuxSession: @unchecked Sendable {
         }
         let device = Self.device()
         guard let plan = RemuxPlan.make(streams: streams, keyframes: keyframes, start: tvm_start_time(input), duration: tvm_duration(input),
-                                        size: source.length, device: device) else {
+                                        size: source?.length ?? -1, device: device) else {
             throw TVError.unsupported(L10n.text("This media cannot be played. Try another channel or source."))
         }
         self.plan = plan
@@ -303,7 +320,7 @@ final class RemuxSession: @unchecked Sendable {
         master = plan.masterPlaylist(codecs: codecs, supplemental: initializations[0].flatMap(plan.supplementalCodec))
         for index in plan.tracks.indices where plan.tracks[index].kind != .other { playlists[index] = plan.mediaPlaylist(track: index) }
         let summary = plan.tracks.map { "\($0.stream.codec)\($0.mode == .copy ? "" : ">\($0.mode)")\($0.toneMap ? "(sdr)" : "")" }.joined(separator: ",")
-        Diagnostics.shared.record(.info, "remux", "open format=\(format) tracks=\(summary) segments=\(plan.segments) keyframes=\(keyframes.count) size=\(source.length) transfer=\(plan.tracks[0].stream.colorTransfer) hdr=\(device.hdr) ms=\(Int(Date().timeIntervalSince(began) * 1000))")
+        Diagnostics.shared.record(.info, "remux", "open format=\(format) tracks=\(summary) segments=\(plan.segments) keyframes=\(keyframes.count) size=\(source?.length ?? -1) transfer=\(plan.tracks[0].stream.colorTransfer) hdr=\(device.hdr) ms=\(Int(Date().timeIntervalSince(began) * 1000))")
     }
 
     private struct Job { var segment: Int, active: [UInt8] }
@@ -432,10 +449,10 @@ final class RemuxSession: @unchecked Sendable {
     // MARK: - Callbacks from FFmpeg
 
     fileprivate func read(at offset: Int64, into buffer: UnsafeMutablePointer<UInt8>, size: Int) -> Int32 {
+        guard let source else { return -1 }
         if offset >= source.length { return 0 }
         let result = ReadResult()
         let done = DispatchSemaphore(value: 0)
-        let source = source
         let task = Task {
             do { result.data = try await source.read(at: offset, count: size) } catch { result.error = error }
             done.signal()

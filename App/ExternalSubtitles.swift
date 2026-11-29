@@ -58,7 +58,7 @@ import UniformTypeIdentifiers
     @PerceptionIgnored var cues: SubtitleCues?
     @PerceptionIgnored weak var player: AVPlayer?
     #if os(iOS)
-    @PerceptionIgnored weak var engine: KSPlaybackEngine?
+    @PerceptionIgnored weak var engine: PlaybackEngine?
     #endif
     /// Runs when a file is chosen or put away, for the session's clock.
     @PerceptionIgnored var changed: () -> Void = {}

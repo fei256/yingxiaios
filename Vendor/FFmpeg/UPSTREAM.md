@@ -18,7 +18,7 @@ patches and license hashes. `Scripts/build-ios-avs.py` prepares their iOS arm64 
 simulator slices, then they are merged into the same FFmpeg archive. Both use 10-bit-capable builds.
 The actual build uses `--enable-gpl` for davs2 and `--enable-nonfree` for AV3A and must not be
 described as LGPL-only or unmodified FFmpeg. These flags do not clear public redistribution.
-KSPlayer and the C shim dependency separately preserve their GPL-3.0 licenses.
+The application distributes the licenses of the bundled codec and subtitle components separately.
 
 `Scripts/write-player-capabilities.py` checks the actual codec/protocol configuration and arm64 archive
 symbols, including both AVS decoder adapters and native implementations, and writes

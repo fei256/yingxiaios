@@ -63,7 +63,8 @@ public enum MobileMediaServices {
         }
         let format = descriptor.format.lowercased().split(separator: ";", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         var hls = ["m3u8", "application/vnd.apple.mpegurl", "application/x-mpegurl"].contains(format) || url.pathExtension.lowercased() == "m3u8"
-        let dash = ["mpd", "application/dash+xml"].contains(format) || url.pathExtension.lowercased() == "mpd"
+        let dash = PlaybackInputRoute.resolve(url: url, format: format, separateAudio: false) == .dash
+        let needsManifest = !isLive && (dash || descriptor.audioURL != nil)
         if isLive && descriptor.audioURL != nil { throw TVError.unsupported("当前直播带有分离音轨，请选择完整音视频线路") }
         if descriptor.audioURL != nil, hls || dash { throw TVError.unsupported("当前播放清单另带分离音轨，暂不支持此组合，请选择完整音视频线路") }
         // Unknown HTTP containers may be HLS dispatchers. The setting also
@@ -77,12 +78,12 @@ public enum MobileMediaServices {
             try Task.checkCancellation()
         }
         // No-transform streams must not wait for the optional embedded cache service.
-        if !(hls && adClean), isLive || !cacheEnabled { return original }
+        if !needsManifest && !(hls && adClean) && (isLive || !cacheEnabled) { return original }
         let ownerID = UUID().uuidString.lowercased()
         var params: [String: JSONValue] = ["id": .string(ownerID), "url": .string(url.absoluteString),
             "headers": .object(headers.mapValues(JSONValue.string)), "format": .string(hls ? "m3u8" : dash ? "mpd" : descriptor.format),
             "enabled": .bool(cacheEnabled && !isLive), "sizeGB": .number(Double(max(1, min(4, sizeGB)))),
-            "isLive": .bool(isLive), "adClean": .bool(adClean), "nativeTracks": .bool(true)]
+            "isLive": .bool(isLive), "adClean": .bool(adClean), "nativeTracks": .bool(true), "aetherInput": .bool(needsManifest)]
         params["retentionHours"] = .number(Double(retentionHours))
         params["cachePolicyTime"] = .number(cachePolicyTime)
         if let context = channel.historyContext { params["episodeIdentity"] = .string(context.historyIdentity) }
@@ -107,7 +108,7 @@ public enum MobileMediaServices {
         } catch {
             Task { _ = try? await call("playback.release", ["id": .string(ownerID)]) }
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
-            if !(hls && adClean) {
+            if !needsManifest && !(hls && adClean) {
                 Diagnostics.shared.record(.warning, "player.prepare", "optional cache unavailable; opening direct host=\(url.host() ?? "-")")
                 return original
             }

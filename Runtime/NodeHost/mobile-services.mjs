@@ -131,17 +131,17 @@ export class MobileServices {
           if (owner) owner.openingMedia = signal => this.hls.openingMedia(prepared.url, signal);
           return { ...prepared, ownerID: id };
         }
-        if ((format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url)) && params.enabled === true && params.isLive !== true) {
+        if ((format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url)) && (params.enabled === true || params.aetherInput === true) && params.isLive !== true) {
           const owner = this.cache.createSession(id, policy);
           const cacheUrl = this.dashCache.prepare(id, url, params.headers || {}, owner);
           return { url, headers: params.headers || {}, cacheUrl, ownerID: id };
         }
         if (hls || format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url)) return { url, headers: params.headers || {} };
         if (params.isLive === true) return { url, headers: params.headers || {} };
-        // KSPlayer opens native inputs independently. Keep their original
+        // Direct file inputs keep their media identity across cache hits. Keep their original
         // addresses/headers as demux identities; optional cache endpoints only
         // transport the same bytes through FFmpeg's IO callback.
-        if (params.nativeTracks === true) {
+        if (params.nativeTracks === true && !(params.aetherInput === true && audio)) {
           const original = { url, headers: params.headers || {},
             ...(audio ? { audioUrl: audio, audioHeaders: params.audioHeaders || params.headers || {} } : {}) };
           if (params.enabled !== true) return original;

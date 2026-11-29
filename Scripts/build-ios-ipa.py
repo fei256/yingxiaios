@@ -83,7 +83,7 @@ config = {'cwd': str(root), 'command': command, 'build_number': number,
               'app_compilation': 'singlefile + incremental + batch, -O',
               'core_compilation': 'wholemodule, -O (unchanged)',
               'debug_information': 'dwarf (no local dSYM bundle)',
-              'third_party_warning_suppression': ['KSPlayer', 'QuickJS', 'DisplayCriteria'],
+              'third_party_warning_suppression': ['QuickJS'],
               'preserved_caches': ['build/DerivedData-iOS16', 'build/SourcePackages', 'build/FFmpeg/cache'],
           }}
 if args.check:

@@ -2,7 +2,6 @@
 import SwiftUI
 import UIKit
 import AVFoundation
-import KSPlayer
 import TVCore
 
 /// Native ASS keeps the parser's attributed text and alignment until the user opts into style overrides.
@@ -177,7 +176,7 @@ struct PlayerSubtitlePresentation {
     var lines: [String] = []
     var styledParts: [SubtitlePart] = []
     var sourceTime = 0.0
-    var bitmaps: [KSPlaybackSubtitleBitmap] = []
+    var bitmaps: [PlaybackSubtitleBitmap] = []
 
     func dialogueParts(style: SubtitleStyle) -> [SubtitlePart] {
         guard !style.overrideAssStyle else { return [] }
@@ -234,13 +233,13 @@ struct PlayerCombinedSubtitleOverlay: View {
         }.clipped().allowsHitTesting(false).accessibilityHidden(true)
             .onReceive(NotificationCenter.default.publisher(for: SubtitleStyle.changed)) { _ in style = SubtitleStyle.load() }
     }
-    private func bitmapRectangle(_ bitmap: KSPlaybackSubtitleBitmap, picture: CGRect) -> CGRect? {
+    private func bitmapRectangle(_ bitmap: PlaybackSubtitleBitmap, picture: CGRect) -> CGRect? {
         SubtitleBitmapGeometry.rectangle(origin: bitmap.origin, imageSize: bitmap.image.size, canvasSize: bitmap.canvasSize, picture: picture)
     }
-    private func dialogueBitmaps(_ bitmaps: [KSPlaybackSubtitleBitmap], picture: CGRect) -> [KSPlaybackSubtitleBitmap] {
+    private func dialogueBitmaps(_ bitmaps: [PlaybackSubtitleBitmap], picture: CGRect) -> [PlaybackSubtitleBitmap] {
         bitmaps.filter { bitmapRectangle($0, picture: picture).map { SubtitleBitmapGeometry.isBottomDialogue($0, in: picture) } ?? false }
     }
-    private func authoredBitmaps(_ bitmaps: [KSPlaybackSubtitleBitmap], picture: CGRect) -> [KSPlaybackSubtitleBitmap] {
+    private func authoredBitmaps(_ bitmaps: [PlaybackSubtitleBitmap], picture: CGRect) -> [PlaybackSubtitleBitmap] {
         bitmaps.filter { bitmapRectangle($0, picture: picture).map { !SubtitleBitmapGeometry.isBottomDialogue($0, in: picture) } ?? false }
     }
 }
@@ -272,7 +271,7 @@ enum PlayerSubtitleTextMetrics {
 private struct PlayerDialogueSubtitleContent: View {
     let lines: [String]
     let parts: [SubtitlePart]
-    let bitmaps: [KSPlaybackSubtitleBitmap]
+    let bitmaps: [PlaybackSubtitleBitmap]
     let picture: CGRect
     let style: SubtitleStyle
     let time: Double

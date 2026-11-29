@@ -2,9 +2,6 @@
 import SwiftUI
 import Perception
 import TVCore
-#if os(iOS)
-import KSPlayer
-#endif
 
 /// The subtitle lines on screen now, which the app draws itself in the chosen `SubtitleStyle` (#547). Each item gets a
 /// legible output that stops AVPlayer drawing them (its renderer keeps the system's box behind the letters whatever
@@ -82,7 +79,7 @@ import KSPlayer
 
     #if os(iOS)
     /// KS provides decoded text while external documents keep their existing timing controls.
-    func updateKS(lines next: [String], pictureSize: CGSize) {
+    func updatePlayback(lines next: [String], pictureSize: CGSize) {
         if self.pictureSize != pictureSize { self.pictureSize = pictureSize }
         guard document == nil else { return }
         if lines != next { lines = next }

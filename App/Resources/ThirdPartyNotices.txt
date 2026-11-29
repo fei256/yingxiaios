@@ -1,14 +1,12 @@
 Yingxia — Third-party notices
 
-iOS local playback engine
-KSPlayer — https://github.com/kingslay/KSPlayer
-Source revision be7f60d3b94a0941c643fe8699113cfce4f08e83; GNU GPL version 3.
-FFmpegKit compatibility code — https://github.com/kingslay/FFmpegKit; GNU GPL version 3.
-The GPL version 3 text appears below. Local source adaptations and pinned dependency
-information are supplied in Vendor/KSPlayer and Vendor/FFmpegKit.
+iOS playback engine
+AetherEngine and its dependencies are described in AetherNotices.txt.
 
-Optional AetherEngine playback and its dependencies
-See AetherNotices.txt included in the application bundle.
+ASS subtitle parsing and presentation
+App/PlaybackASS.swift includes subtitle parsing and layout code adapted from kingslay/KSPlayer
+(revision be7f60d3b94a0941c643fe8699113cfce4f08e83, GNU GPL version 3).
+The license text is included below.
 
 iOS disc reader
 libbluray 1.3.4 and bundled libudfread — https://www.videolan.org/developers/libbluray.html

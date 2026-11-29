@@ -47,8 +47,21 @@ public enum Remux {
         do { try await session.open() } catch { loading.cancel(); throw error }
         session.add(await waiting(for: loading, atMost: subtitleGrace))
         if let translator { await session.addTranslations(translator) }
+        return try await serve(session)
+    }
+
+    public static func openLocalDASH(_ url: URL) async throws -> URL {
+        guard url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
+              url.path.hasPrefix("/dash-cache/") || url.path.hasPrefix("/playback/") else { throw TVError.invalidURL }
+        let session = RemuxSession(input: .dash(url))
+        try await session.open()
+        return try await serve(session)
+    }
+
+    private static func serve(_ session: RemuxSession) async throws -> URL {
         RemuxStore.shared.add(session)
         do {
+            try Task.checkCancellation()
             let base = try await RemuxServer.shared.base()
             return base.appending(path: "\(session.id)/master.m3u8")
         } catch {
@@ -155,7 +168,7 @@ public enum Remux {
 
     public static func transfer(for url: URL) -> (received: Int64, host: String?)? {
         if let live = identifier(url).flatMap(RemuxStore.shared.liveFLV) { return live.transfer }
-        return session(url)?.source.transfer
+        return session(url)?.source?.transfer
     }
 
     /// A file behind an HTTP(S) link that answers byte ranges. One that sends the bytes asked for is read

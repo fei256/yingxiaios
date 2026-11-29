@@ -83,6 +83,9 @@ void tvm_set_log(TVMLogFunction log);
 /// writes FFmpeg's reason into `error`.
 TVMInput *tvm_open(void *context, TVMReadFunction read, TVMInterruptFunction interrupted, int64_t size,
                    char *error, int errorSize);
+/// Opens a DASH manifest served by the app's authenticated loopback gateway.
+TVMInput *tvm_open_dash(const char *url, void *context, TVMInterruptFunction interrupted,
+                        char *error, int errorSize);
 void tvm_close(TVMInput *input);
 /// The demuxer's name (matroska,webm / avi / flv / asf / rm / mpegts / mpeg / mov,mp4,... / ogg).
 const char *tvm_format(const TVMInput *input);

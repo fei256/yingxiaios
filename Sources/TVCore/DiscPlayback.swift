@@ -41,7 +41,7 @@ public enum DiscPlayback {
     }
 }
 
-/// The session retains this for as long as KSPlayer can request the local URL.
+/// The session retains this for as long as the player can request the local URL.
 /// close interrupts outstanding upstream reads before destroying native state.
 public final class DiscPlaybackResource: @unchecked Sendable {
     public let playbackURL: URL

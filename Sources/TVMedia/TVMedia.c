@@ -234,6 +234,42 @@ TVMInput *tvm_open(void *context, TVMReadFunction read, TVMInterruptFunction int
     return open_input(context, read, interrupted, size, 1, error, errorSize);
 }
 
+TVMInput *tvm_open_dash(const char *url, void *context, TVMInterruptFunction interrupted,
+                        char *error, int errorSize) {
+    if (!url || strncmp(url, "http://127.0.0.1:", 17)) {
+        fail(error, errorSize, AVERROR(EINVAL), "DASH gateway");
+        return NULL;
+    }
+    TVMInput *input = av_mallocz(sizeof(*input));
+    if (!input) { fail(error, errorSize, AVERROR(ENOMEM), "DASH"); return NULL; }
+    input->descriptor = -1;
+    input->size = -1;
+    input->intraRefresh = -1;
+    input->context = context;
+    input->interrupted = interrupted;
+    input->format = avformat_alloc_context();
+    int result = AVERROR(ENOMEM);
+    if (input->format) {
+        input->format->interrupt_callback = (AVIOInterruptCB){input_interrupt, input};
+        input->format->flags |= AVFMT_FLAG_GENPTS;
+        input->format->probesize = 4 << 20;
+        input->format->max_analyze_duration = 2 * AV_TIME_BASE;
+        AVDictionary *options = NULL;
+        av_dict_set(&options, "protocol_whitelist", "http,tcp", 0);
+        av_dict_set(&options, "rw_timeout", "20000000", 0);
+        const AVInputFormat *dash = av_find_input_format("dash");
+        result = dash ? avformat_open_input(&input->format, url, dash, &options) : AVERROR_DEMUXER_NOT_FOUND;
+        av_dict_free(&options);
+        if (result >= 0) result = avformat_find_stream_info(input->format, NULL);
+    }
+    if (result < 0) {
+        fail(error, errorSize, result, "DASH");
+        tvm_close(input);
+        return NULL;
+    }
+    return input;
+}
+
 void tvm_close(TVMInput *input) {
     if (!input) return;
     if (input->format) avformat_close_input(&input->format);

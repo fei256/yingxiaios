@@ -120,7 +120,7 @@ struct MobilePlayerView: View {
     private var playbackPicture: some View {
         WithPerceptionTracking {
             ZStack {
-                KSPlayerSurface(engine: session.engine, aspect: videoAspect,
+                PlayerSurface(engine: session.engine, aspect: videoAspect,
                                 revision: session.engine.renderingRevision).playerBleed(!inline)
                     .allowsHitTesting(false)
                     .accessibilityElement(children: .ignore)
@@ -1043,7 +1043,7 @@ struct MobilePlayerView: View {
 
     private var speedPanel: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
-            ForEach(Self.speeds.filter { !session.engine.usingAether || $0 <= 2 }, id: \.self) { value in
+            ForEach(Self.speeds.filter { $0 <= session.engine.maximumRate }, id: \.self) { value in
                 WithPerceptionTracking {
                     Button { speed = value; session.setSpeed(value); localPanel = nil; poke() } label: {
                         Text(Self.speedLabel(value)).font(.system(size: 13, weight: .medium).monospacedDigit())
@@ -1072,34 +1072,7 @@ struct MobilePlayerView: View {
     private var decoderChoices: some View {
         WithPerceptionTracking {
             VStack(alignment: .leading, spacing: 12) {
-                Text("播放内核").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
-                ForEach(PlaybackKernel.allCases, id: \.self) { kernel in
-                    selectionRow(kernel.title, selected: kernel == (session.engine.usingAether ? .aether : .ksPlayer)) {
-                        session.chooseKernel(kernel)
-                        localPanel = nil
-                    }
-                }
-                if !session.engine.usingAether {
-                    Text("视频解码").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
-                    ForEach(["auto", "software"], id: \.self) { decoder in
-                        WithPerceptionTracking {
-                            selectionRow(decoder == "auto" ? "KS 自动（优先硬解）" : "KS 软件解码", selected: session.engine.decoder == decoder) {
-                                session.engine.setDecoder(decoder)
-                            }
-                        }
-                    }
-                }
                 Text("当前解码：" + session.engine.currentDecoder).font(.caption).foregroundStyle(.secondary)
-                if !session.engine.usingAether && session.engine.videoSelection != "no" {
-                    Text(String(format: "送显 %.1f FPS · 同步累计跳过 %u 帧 / %u 包",
-                                session.engine.frameRate, session.engine.droppedVideoFrames, session.engine.droppedVideoPackets))
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    if session.engine.longestSubmissionGap > 0 {
-                        Text(String(format: "本段最长提交间隔 %.0f ms · 片源时间间隔峰值 %.0f ms",
-                                    session.engine.longestSubmissionGap * 1000, session.engine.longestSourceGap * 1000))
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                }
             }
         }
     }
@@ -1363,7 +1336,7 @@ struct MobilePlayerView: View {
         Binding(get: { session.selectedDiscPlaylist ?? session.discTitles.first?.playlist ?? 0 }, set: { session.selectDiscTitle($0) })
     }
     private var currentChapterID: Int? { session.engine.chapters.last { $0.start <= clock.position }?.id }
-    private func chapterLabel(_ chapter: KSPlaybackChapter) -> String {
+    private func chapterLabel(_ chapter: PlaybackChapter) -> String {
         var time = EpisodeSkipSettings.formatTime(chapter.start)
         if let end = chapter.end, end > chapter.start { time += " / " + EpisodeSkipSettings.formatTime(end - chapter.start) }
         return String(format: "%02d", chapter.id + 1) + "  " + chapter.title + " · " + time
@@ -1375,7 +1348,7 @@ struct MobilePlayerView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func trackChoices(_ kind: KSPlaybackTrack.Kind) -> some View {
+    private func trackChoices(_ kind: PlaybackTrack.Kind) -> some View {
         WithPerceptionTracking {
             let options = session.engine.tracks.filter { $0.kind == kind }
             let selection = kind == .video ? session.engine.videoSelection : kind == .audio ? session.engine.audioSelection : session.engine.subtitleSelection
@@ -1401,7 +1374,7 @@ struct MobilePlayerView: View {
         }
     }
 
-    private func selectTrack(_ kind: KSPlaybackTrack.Kind, id: String?) {
+    private func selectTrack(_ kind: PlaybackTrack.Kind, id: String?) {
         switch kind {
         case .video: session.engine.selectVideo(id: id)
         case .audio: session.engine.selectAudio(id: id)
@@ -1409,7 +1382,7 @@ struct MobilePlayerView: View {
         }
     }
 
-    private func trackLabel(_ track: KSPlaybackTrack) -> String {
+    private func trackLabel(_ track: PlaybackTrack) -> String {
         var values = [track.title, track.codec, track.language].compactMap { $0 }.filter { !$0.isEmpty }
         if let width = track.width, let height = track.height, width > 0, height > 0 { values.append("\(width) × \(height)") }
         return values.joined(separator: " · ")
@@ -1602,7 +1575,7 @@ struct PlayerScheme: ViewModifier {
 extension View {
     /// Under the status bar and the home indicator on a screen of its own; inside its frame at the top of a page,
     /// where reaching into the safe area would run the picture under the status bar. Keep one structural
-    /// view identity across full-screen changes so KSPlayer's mounted surface and PiP source survive.
+    /// view identity across full-screen changes so the mounted playback surface and PiP source survive.
     func playerBleed(_ bleeds: Bool, edges: Edge.Set = .all) -> some View {
         ignoresSafeArea(edges: bleeds ? edges : [])
     }
@@ -1864,19 +1837,19 @@ private struct PlayerCircleStyle: ButtonStyle {
     }
 }
 
-/// Mount the actual active KSPlayer picture. Ratio changes resize this one surface; audio stays in the session.
-private struct KSPlayerSurface: UIViewRepresentable {
-    let engine: KSPlaybackEngine
+/// Mount the active Aether picture. Ratio changes resize this one surface; audio stays in the session.
+private struct PlayerSurface: UIViewRepresentable {
+    let engine: PlaybackEngine
     let aspect: PlayerVideoAspect
     // iOS 16 Perception tracks the surrounding body, not updateUIView. A value
     // input makes asynchronous core/view replacement invalidate this host too.
     let revision: UUID
     final class Host: UIView {
-        weak var engine: KSPlaybackEngine?
+        weak var engine: PlaybackEngine?
         var aspect = PlayerVideoAspect()
         private weak var picture: UIView?
         private var claimsPicture = false
-        func update(engine: KSPlaybackEngine, aspect: PlayerVideoAspect) {
+        func update(engine: PlaybackEngine, aspect: PlayerVideoAspect) {
             if self.engine !== engine { claimsPicture = false }
             self.engine = engine; self.aspect = aspect
             let current = engine.renderView
@@ -1906,7 +1879,6 @@ private struct KSPlayerSurface: UIViewRepresentable {
             if picture.contentMode != aspect.contentMode { engine.setContentMode(aspect.contentMode) }
             let frame = aspect.frame(in: bounds.size)
             PlayerSurfaceLayout.apply(frame: frame, to: picture)
-            engine.attachPictureInPicture(to: self)
             if newlyMounted { PictureInPicture.shared.surfaceMounted(engine: engine) }
         }
         private func unmountPicture() {
@@ -1914,7 +1886,6 @@ private struct KSPlayerSurface: UIViewRepresentable {
             claimsPicture = false
         }
         func dismantle() {
-            engine?.detachPictureInPicture(from: self)
             unmountPicture()
             picture = nil; engine = nil
         }
@@ -1959,13 +1930,13 @@ private struct KSPlayerSurface: UIViewRepresentable {
     var hidesPlayer: Bool { transition.hidesPlayer }
     var preservesSessionOnDismiss: Bool { transition.preservesSessionOnDismiss }
     let composited = true
-    @PerceptionIgnored private weak var engine: KSPlaybackEngine?
+    @PerceptionIgnored private weak var engine: PlaybackEngine?
     @PerceptionIgnored private weak var controller: AVPictureInPictureController?
     @PerceptionIgnored private var observation: NSKeyValueObservation?
     @PerceptionIgnored private var activeObservation: NSKeyValueObservation?
     @PerceptionIgnored private var attachment = UUID()
     @PerceptionIgnored private var restoreCompletion: ((Bool) -> Void)?
-    func attach(engine: KSPlaybackEngine) {
+    func attach(engine: PlaybackEngine) {
         self.engine = engine
         guard let next = engine.pipController else {
             attachment = UUID(); observation = nil; activeObservation = nil
@@ -2035,7 +2006,7 @@ private struct KSPlayerSurface: UIViewRepresentable {
     }
     /// The playback owner outlives the SwiftUI cover. Media replacement must
     /// release presentation ownership before the old AVKit controller vanishes.
-    func stop(engine: KSPlaybackEngine) {
+    func stop(engine: PlaybackEngine) {
         guard self.engine === engine else { return }
         onClose = nil
         stop()
@@ -2049,7 +2020,7 @@ private struct KSPlayerSurface: UIViewRepresentable {
         restoreCompletion?(false); restoreCompletion = nil
         PlaybackSession.sharedLocal.pictureInPictureActive = false
     }
-    func surfaceMounted(engine: KSPlaybackEngine) {
+    func surfaceMounted(engine: PlaybackEngine) {
         guard self.engine === engine, engine.mediaID != nil,
               !transition.dismissalPending,
               transition.restoring || restoreCompletion != nil else { return }
@@ -2131,7 +2102,7 @@ private struct KSPlayerSurface: UIViewRepresentable {
 /// Scrubbing drafts stay local; all times and seeks come from the single active playback engine.
 @MainActor @Perceptible final class PlayerClock {
     @PerceptionIgnored private var operations = PlaybackOperationScope()
-    @PerceptionIgnored private weak var engine: KSPlaybackEngine?
+    @PerceptionIgnored private weak var engine: PlaybackEngine?
     @PerceptionIgnored private weak var session: PlaybackSession?
     private(set) var scrubbing: Double?
     var position: Double { engine?.position ?? 0 }

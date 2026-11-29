@@ -42,7 +42,10 @@ public final class AetherPlayback: NSObject {
     public var view: UIView { surface }
     public var time: Double { engine.currentTime }
     public var sourceTime: Double { engine.sourceTime }
+    public var maximumRate: Float { engine.maxSupportedRate }
+    public private(set) var seekable = false
     public var duration: Double { engine.duration }
+    public var sourceBytesRead: Int64 { engine.liveTelemetry?.demuxerBytesFetched ?? 0 }
     public var buffered: Double { engine.bufferedPosition }
     public var ready: Bool { engine.isSessionReady }
     public var buffering: Bool { engine.isBuffering || engine.state == .loading }
@@ -90,14 +93,15 @@ public final class AetherPlayback: NSObject {
         engine.bind(view: surface)
     }
 
-    public func load(url: URL, headers: [String: String], live: Bool, hls: Bool, audio: Int32?) async throws {
+    public func load(url: URL, headers: [String: String], live: Bool, hls: Bool, audioOnly: Bool, startPosition: Double?, audio: Int32?) async throws {
         var options = LoadOptions()
         options.httpHeaders = headers
         options.isLive = live
+        options.audioOnly = audioOnly
         options.nativeRemoteHLS = hls && !url.isFileURL
         options.prepareNativeSubtitles = true
         options.autoplay = false
-        let probe = try await engine.load(url: url, options: options, audioSourceStreamIndex: audio)
+        let probe = try await engine.load(url: url, startPosition: startPosition, options: options, audioSourceStreamIndex: audio)
         if stopped {
             engine.stop(resetDisplayCriteria: false, finalTeardown: false)
             throw CancellationError()
@@ -105,10 +109,7 @@ public final class AetherPlayback: NSObject {
         try Task.checkCancellation()
         probeFrameRate = probe?.videoFrameRate
         probeCodec = probe?.videoCodecName
-        let ksCodecs = ["avs2", "avs3", "av3a", "libtvav3a", "libdavs2", "libuavs3d"]
-        if ksCodecs.contains(videoCodec?.lowercased() ?? "") || engine.audioTracks.contains(where: { ksCodecs.contains($0.codec.lowercased()) }) {
-            throw NSError(domain: "YingxiaAether", code: 1, userInfo: [NSLocalizedDescriptionKey: "此片源需要映匣的定制解码器"])
-        }
+        seekable = !live
     }
 
     public func stop() {

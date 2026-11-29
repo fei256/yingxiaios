@@ -45,7 +45,7 @@ manifest = {
     'archive': str(archive.relative_to(ROOT)),
     'archive_sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
     'config_sha256': hashlib.sha256(config.read_bytes()).hexdigest(),
-    'ksplayer_commit': 'be7f60d3b94a0941c643fe8699113cfce4f08e83',
+    'consumer': 'TVMedia input and sampling tools',
     'required_decoder_symbols': checks,
     'avs_native_symbols': native_avs,
     'avs_source_inventory_sha256': hashlib.sha256((ROOT / 'Vendor/AVSNative/SOURCE-INVENTORY.json').read_bytes()).hexdigest(),
@@ -59,7 +59,7 @@ manifest = {
     ],
     'license_configuration': {
         'nonfree': bool(license_flags['NONFREE']), 'gpl': bool(license_flags['GPL']),
-        'note': 'davs2 GPL-2.0-or-later, uavs3d BSD-3-Clause; KSPlayer and bridge source GPL-3.0; AV3A reference redistribution permissions require separate review.',
+        'note': 'davs2 GPL-2.0-or-later, uavs3d BSD-3-Clause; AV3A reference redistribution permissions require separate review.',
     },
 }
 for group in ['decoder', 'demuxer', 'protocol', 'parser', 'filter']:

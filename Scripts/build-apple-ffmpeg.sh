@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the unified native iOS FFmpeg used by KSPlayer and TVMedia.
+# Builds the unified native iOS FFmpeg used by the TVMedia input and sampling tools.
 # All stock decoders/demuxers/parsers, dav1d AV1, davs2 AVS2, uavs3d AVS3,
 # patched reference AV3A, selected
 # audio/video filters, HTTP/HTTPS and DASH are compiled for iOS 16.1 arm64.

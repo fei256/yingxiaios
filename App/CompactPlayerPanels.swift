@@ -160,7 +160,7 @@ struct PlayerVideoAspect: Codable, Equatable {
 }
 
 struct PlayerBitmapSubtitles: View {
-    let engine: KSPlaybackEngine
+    let engine: PlaybackEngine
     let aspect: PlayerVideoAspect
     var body: some View {
         GeometryReader { geometry in
@@ -179,7 +179,7 @@ struct PlayerBitmapSubtitles: View {
 }
 
 private struct PlayerSubtitleBitmapLayer: View {
-    let bitmap: KSPlaybackSubtitleBitmap
+    let bitmap: PlaybackSubtitleBitmap
     let picture: CGRect
     private var rectangle: CGRect? {
         PlayerSubtitleBitmapGeometry.rectangle(origin: bitmap.origin, imageSize: bitmap.image.size,

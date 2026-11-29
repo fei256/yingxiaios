@@ -4,7 +4,7 @@ let package = Package(
     name: "TVCore",
     defaultLocalization: "en",
     platforms: [.iOS("16.1")],
-    products: [.library(name: "KSPlayer", targets: ["KSPlayer"]), .library(name: "TVCore", targets: ["TVCore"])],
+    products: [.library(name: "TVCore", targets: ["TVCore"])],
     dependencies: [
         .package(url: "https://github.com/pointfreeco/swift-perception", exact: "2.0.10"),
         // Keep macro tooling compatible with the Swift 6.0 compiler in Xcode 16.1.
@@ -17,10 +17,5 @@ let package = Package(
         .binaryTarget(name: "DiscNative", path: "Vendor/DiscNative/DiscNative.xcframework"),
         .target(name: "TVDisc", dependencies: ["DiscNative"], publicHeadersPath: "include", linkerSettings: [.linkedLibrary("iconv"), .linkedFramework("CoreFoundation")]),
         .binaryTarget(name: "FFmpeg", path: "Vendor/FFmpeg/FFmpeg.xcframework"),
-        // One FFmpeg build serves KSPlayer and the legacy media utilities; never link another ABI.
-        .target(name: "FFmpegKit", dependencies: ["FFmpeg"], path: "Vendor/FFmpegKit", exclude: ["UPSTREAM.md"], publicHeadersPath: "include", linkerSettings: [.linkedLibrary("z"), .linkedLibrary("bz2"), .linkedLibrary("xml2"), .linkedLibrary("iconv"), .linkedFramework("Security"), .linkedFramework("AudioToolbox"), .linkedFramework("VideoToolbox"), .linkedFramework("CoreMedia"), .linkedFramework("CoreVideo"), .linkedFramework("CoreFoundation")]),
-        // Suppress vendored diagnostics only. TVCore, TVMedia and App keep warnings.
-        .target(name: "DisplayCriteria", path: "Vendor/KSPlayer/Sources/DisplayCriteria", cSettings: [.unsafeFlags(["-w"], .when(configuration: .release))]),
-        .target(name: "KSPlayer", dependencies: ["FFmpegKit", "DisplayCriteria"], path: "Vendor/KSPlayer/Sources/KSPlayer", resources: [.process("Metal/Shaders.metal")], swiftSettings: [.swiftLanguageMode(.v5), .unsafeFlags(["-suppress-warnings"], .when(configuration: .release))]),
-        .target(name: "TVMedia", dependencies: ["FFmpeg"], publicHeadersPath: "include", cSettings: [.define("NDEBUG")], linkerSettings: [.linkedLibrary("z"), .linkedFramework("AudioToolbox"), .linkedFramework("VideoToolbox"), .linkedFramework("CoreMedia"), .linkedFramework("CoreVideo"), .linkedFramework("CoreFoundation")]) ]
+        .target(name: "TVMedia", dependencies: ["FFmpeg"], publicHeadersPath: "include", cSettings: [.define("NDEBUG")], linkerSettings: [.linkedLibrary("z"), .linkedLibrary("bz2"), .linkedLibrary("xml2"), .linkedLibrary("iconv"), .linkedFramework("Security"), .linkedFramework("AudioToolbox"), .linkedFramework("VideoToolbox"), .linkedFramework("CoreMedia"), .linkedFramework("CoreVideo"), .linkedFramework("CoreFoundation")]) ]
 )

@@ -3,7 +3,6 @@ import SwiftUI
 import Perception
 import AVKit
 import TVCore
-import KSPlayer
 
 private final class AudioServiceObservation: @unchecked Sendable {
     private let token: NSObjectProtocol
@@ -18,17 +17,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
 @MainActor @Perceptible final class PlaybackSession {
     static let sharedLocal = PlaybackSession()
     static weak var current: PlaybackSession?
-    let engine = KSPlaybackEngine()
-    private var fallbackToKS = false
-    var preferredKernel: PlaybackKernel {
-        UserDefaults.standard.string(forKey: PlaybackKernel.preferenceKey).flatMap(PlaybackKernel.init(rawValue:)) ?? .defaultKernel
-    }
-    func chooseKernel(_ kernel: PlaybackKernel) {
-        if preferredKernel == kernel, engine.usingAether == (kernel == .aether) { return }
-        UserDefaults.standard.set(kernel.rawValue, forKey: PlaybackKernel.preferenceKey)
-        fallbackToKS = false
-        reopenCurrent()
-    }
+    let engine = PlaybackEngine()
     @PerceptionIgnored lazy var player = AVQueuePlayer()
     @PerceptionIgnored lazy var enhancer = VideoEnhancer(player: player)
     let catalogDanmaku = CatalogDanmakuModel()
@@ -210,12 +199,6 @@ private final class AudioServiceObservation: @unchecked Sendable {
             self?.remoteSkip.userSought(to: time)
         }
         engine.onReplayRequested = { [weak self] in self?.replayAether() }
-        engine.onAetherFailure = { [weak self] message in
-            guard let self, !self.fallbackToKS else { return }
-            self.fallbackToKS = true
-            Diagnostics.shared.record(.warning, "player.recovery", "Aether → KSPlayer: \(message)")
-            self.reopenCurrent()
-        }
         engine.onReady = { [weak self] in self?.ready() }
         engine.onTick = { [weak self] in self?.updatePictureState(); self?.updateSkipping(); self?.updateSubtitles() }
         engine.onFinish = { [weak self] error in self?.finished(error) }
@@ -223,22 +206,6 @@ private final class AudioServiceObservation: @unchecked Sendable {
             self?.recoverPlayback(reusePrepared: true, audioServices: context) ?? false
         }
         engine.onReopenRequested = { [weak self] in self?.reopenCurrent() }
-        engine.pictureInPictureSubtitleProvider = { [weak self] time in
-            guard let self else { return (PlayerSubtitlePresentation(), PlayerSubtitlePresentation()) }
-            self.subtitles.updateKS(lines: self.engine.subtitleLines, pictureSize: self.engine.presentationSize)
-            self.subtitles.advance(to: time)
-            let external = self.externalSubtitles.document != nil
-            let primary = PlayerSubtitlePresentation(lines: self.subtitles.lines,
-                styledParts: external ? self.subtitles.styledParts : self.engine.subtitleStyledParts,
-                sourceTime: external ? self.subtitles.styledSourceTime : self.engine.subtitleSourceTime,
-                bitmaps: self.engine.subtitleBitmaps)
-            let usesAI = !self.aiSubtitles.lines.isEmpty
-            let secondary = PlayerSubtitlePresentation(lines: usesAI ? self.aiSubtitles.lines : self.engine.secondarySubtitleLines,
-                styledParts: usesAI ? [] : self.engine.secondarySubtitleStyledParts,
-                sourceTime: self.engine.secondarySubtitleSourceTime,
-                bitmaps: usesAI ? [] : self.engine.secondarySubtitleBitmaps)
-            return (primary, secondary)
-        }
         activeObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.recoverAfterForeground() }
         }
@@ -278,10 +245,10 @@ private final class AudioServiceObservation: @unchecked Sendable {
         engine.seekFromUser(to: position + seconds)
     }
     func chooseAudio(_ id: CMPersistentTrackID) { engine.selectAudio(id: String(id)) }
-    func setSpeed(_ speed: Float) { selectedSpeed = min(engine.usingAether ? 2 : 8, max(0.25, speed)); clearBoost() }
+    func setSpeed(_ speed: Float) { selectedSpeed = min(engine.maximumRate, max(0.25, speed)); clearBoost() }
     func setBoost(_ rate: Float?) {
         guard rate == nil || !paused else { return }
-        throttle = rate.map { SpeedBoost.Throttle(wanted: Double(engine.usingAether ? min(2, $0) : $0), after: throttle) }; applyBoost()
+        throttle = rate.map { SpeedBoost.Throttle(wanted: Double(min(engine.maximumRate, $0)), after: throttle) }; applyBoost()
     }
     private func applyBoost() {
         boost = throttle.map { Float($0.rate) }; boostWanted = throttle.flatMap { $0.limited ? Float($0.wanted) : nil }
@@ -380,7 +347,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
         ErrorReports.shared.playing(live: isLive, format: channel.playback?.format.isEmpty == false ? channel.playback!.format : channel.url.pathExtension,
                                     source: source, danmaku: catalogDanmaku.enabled, sharper: false)
     }
-    private func open(_ prepared: Prepared, channel: Channel, selections: KSPlaybackSelections? = nil) {
+    private func open(_ prepared: Prepared, channel: Channel, selections: PlaybackSelections? = nil) {
         startupWork.observe(ready: false, now: ProcessInfo.processInfo.systemUptime)
         updateRuntimePlaybackPins(Set([channel.url, prepared.url, prepared.audioURL].compactMap { $0 }))
         error = nil; loading = true; showsPicture = false; buffering = false
@@ -389,25 +356,25 @@ private final class AudioServiceObservation: @unchecked Sendable {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try AVAudioSession.sharedInstance().setActive(true)
-        } catch { Diagnostics.shared.failure("player", "KS audio session", error) }
+        } catch { Diagnostics.shared.failure("player", "audio session", error) }
         let descriptor = channel.playback
-        let useAether = preferredKernel == .aether && !fallbackToKS
-            && (selections?.video == nil || selections?.video == "auto")
-            && preferredKernel.supports(url: prepared.url, format: descriptor?.format,
-                                        separateAudio: prepared.audioURL != nil, disc: prepared.disc != nil)
-        if useAether { selectedSpeed = min(selectedSpeed, 2) }
+        let audioOnly = selections?.video == "no"
+        selectedSpeed = min(selectedSpeed, audioOnly ? 3 : 2)
         steps = ["正在连接视频", "等待第一帧画面"]
         Diagnostics.shared.record(.info, "player.startup", "stage=prepared elapsed=\(Date().timeIntervalSince(preparationStarted)) live=\(isLive) format=\(descriptor?.format ?? "")")
-        engine.open(url: prepared.url, headers: prepared.headers, mediaID: generation.uuidString,
-                    format: prepared.disc == nil ? descriptor?.format : "mpegts", isLive: isLive, useAether: useAether,
-                    audioURL: prepared.audioURL, audioHeaders: prepared.audioHeaders,
-                    cacheIOURL: prepared.cacheIOURL, audioCacheIOURL: prepared.audioCacheIOURL, selections: selections)
+        let useCompanion = audioOnly && prepared.audioURL != nil
+        let address = useCompanion ? (prepared.audioURL ?? prepared.url) : prepared.url
+        let headers = useCompanion && !prepared.audioHeaders.isEmpty ? prepared.audioHeaders : prepared.headers
+        engine.open(url: address, headers: headers, mediaID: generation.uuidString,
+                    format: useCompanion ? nil : (prepared.disc == nil ? descriptor?.format : "mpegts"), isLive: isLive,
+                    cacheIOURL: useCompanion ? prepared.audioCacheIOURL : prepared.cacheIOURL,
+                    audioOnly: audioOnly, startPosition: isLive ? nil : pendingResume, selections: selections)
         if selections != nil { externalSubtitles.restoreAfterReopen(channel) }
         engine.speed = selectedSpeed
         if keepPausedAfterRestore { engine.pause() }
         if let disc = prepared.disc {
             engine.setDiscChapters(disc.chapters.enumerated().map { index, chapter in
-                KSPlaybackChapter(id: index, title: chapter.title, start: chapter.time,
+                PlaybackChapter(id: index, title: chapter.title, start: chapter.time,
                                   end: index + 1 < disc.chapters.count ? disc.chapters[index + 1].time : disc.duration)
             })
         }
@@ -452,7 +419,11 @@ private final class AudioServiceObservation: @unchecked Sendable {
                                             enabled: skipSettings.enabled, openingOnly: true)
         }
         initialStartPending = false
-        if let target = opening?.target ?? resume {
+        if opening == nil, let resume, abs(position - resume) < 0.75 {
+            restoredPosition = position
+            loading = false
+            keepPausedAfterRestore = false
+        } else if let target = opening?.target ?? resume {
             restoringPosition = true
             steps = [opening == nil ? "正在恢复播放进度" : "正在跳过片头"]
             seekAtStart(to: target, resume: resume, opening: opening)
@@ -484,7 +455,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
         }
     }
     private func updateSubtitles() {
-        subtitles.updateKS(lines: engine.subtitleLines, pictureSize: engine.presentationSize)
+        subtitles.updatePlayback(lines: engine.subtitleLines, pictureSize: engine.presentationSize)
         subtitles.advance(to: engine.displayPosition)
         aiSubtitles.tick()
     }
@@ -638,7 +609,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
         guard recovery == nil else { return }
         if let failure {
             Diagnostics.shared.record(.warning, "player.recovery", "event=failure code=\(PlaybackFailureDiagnostics.codes(failure)) attempts=\(recoveryAttempts) decoderAttempts=\(decoderRecoveryAttempts) \(engine.failureDiagnostic)")
-            if failure is KSPlaybackFailure {
+            if failure is PlaybackFailure {
                 // First-open incompatibility needs another line/decoder. Only a
                 // decoder that already presented this input may be rebuilt once.
                 if engine.hasPresentedPicture, decoderRecoveryAttempts == 0,
@@ -651,8 +622,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
         }
         if looping {
             sampleWatchActivity(); watchSampler.interrupt()
-            if engine.usingAether { replayAether(); return }
-            engine.seek(to: 0) { [weak self] ok in if ok { self?.engine.play() } }
+            replayAether()
             return
         }
         saveHistory(completed: true)
@@ -705,7 +675,6 @@ private final class AudioServiceObservation: @unchecked Sendable {
                 if let previous = self.currentPrepared { Self.release(channel, previous) }
                 self.pendingResume = savedPosition; self.restoringPosition = false; self.keepPausedAfterRestore = wasPaused
                 self.currentPrepared = prepared; self.quality = requested; self.playing = next
-                self.fallbackToKS = false
                 self.externalSubtitles.begin(next, playing: prepared.url)
                 self.open(prepared, channel: next)
                 self.startSampler(generation: active)
@@ -816,7 +785,6 @@ private final class AudioServiceObservation: @unchecked Sendable {
         discSelectionID = UUID(); discSelection?.cancel(); discSelection = nil; selectingDiscTitle = false
     }
     func stop() {
-        fallbackToKS = false
         updateRuntimePlaybackPins([])
         needsVideoCacheActivation = false
         cachePreparationID = UUID(); cachePreparation?.cancel(); cachePreparation = nil
@@ -872,7 +840,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
             Diagnostics.shared.record(.warning, "player.audio", "event=media-services \(available ? "reset" : "lost")")
         }
     }
-    @discardableResult private func recoverPlayback(reusePrepared: Bool = false, audioServices: KSAudioServicesResumeContext? = nil) -> Bool {
+    @discardableResult private func recoverPlayback(reusePrepared: Bool = false, audioServices: AudioServicesResumeContext? = nil) -> Bool {
         guard audioServices != nil || !engine.requiresAudioServicesResume else { return false }
         guard recovery == nil, audioServices != nil || recoveryAttempts < 2, !selectingDiscTitle,
               preparation == nil || engine.mediaID == generation.uuidString,
@@ -953,6 +921,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
         var audioHeaders: [String: String] = [:]
         var cacheIOURL: URL?
         var audioCacheIOURL: URL?
+        var remuxURL: URL?
     }
     private func prepare(_ channel: Channel) async throws -> Prepared {
         var address = channel.url
@@ -1000,13 +969,36 @@ private final class AudioServiceObservation: @unchecked Sendable {
             cacheEnabled: cachePolicy.enabled, sizeGB: cachePolicy.sizeGB,
             adClean: UserDefaults.standard.object(forKey: "local.hlsAdClean") as? Bool ?? true, isLive: isLive,
             quality: PlaybackQualityRegistry.selected(for: channel.url), retentionHours: cachePolicy.retentionHours)
-        return Prepared(url: prepared.url, headers: prepared.headers, owner: prepared.ownerID, backingURL: address,
-                        audioURL: prepared.audioURL, audioHeaders: prepared.audioHeaders,
-                        cacheIOURL: prepared.cacheIOURL, audioCacheIOURL: prepared.audioCacheIOURL)
+        let route = PlaybackInputRoute.resolve(url: prepared.url, format: descriptor?.format, separateAudio: prepared.audioURL != nil)
+        var remux: URL?
+        do {
+            switch route {
+            case .dash where !isLive, .separateTracks where !isLive:
+                remux = try await Remux.openLocalDASH(prepared.cacheIOURL ?? prepared.url)
+            case .extendedCodec where !isLive:
+                let input = prepared.cacheIOURL ?? prepared.url
+                let source: RemuxSource
+                if input.isFileURL { source = try Remux.fileSource(input) }
+                else { source = try await Remux.httpSource(input, headers: prepared.cacheIOURL == nil ? prepared.headers : [:]) }
+                remux = try await Remux.open(source)
+            default:
+                break
+            }
+            try Task.checkCancellation()
+            return Prepared(url: remux ?? prepared.url, headers: remux == nil ? prepared.headers : [:], owner: prepared.ownerID,
+                            backingURL: address, backingHeaders: headers, audioURL: prepared.audioURL,
+                            audioHeaders: prepared.audioHeaders, cacheIOURL: remux == nil ? prepared.cacheIOURL : nil,
+                            audioCacheIOURL: prepared.audioCacheIOURL, remuxURL: remux)
+        } catch {
+            if let remux { Remux.stop(remux) }
+            if let owner = prepared.ownerID { _ = try? await MobileMediaServices.call("playback.release", ["id": .string(owner)]) }
+            throw error
+        }
     }
     private static func release(_ channel: Channel, _ prepared: Prepared) {
         if let owner = prepared.owner { Task { _ = try? await MobileMediaServices.call("playback.release", ["id": .string(owner)]) } }
         prepared.disc?.close()
+        if let remux = prepared.remuxURL { Remux.stop(remux) }
         HongguoStreams.stop(channel.url)
         CloudStreams.stop(prepared.backingURL ?? prepared.url)
     }

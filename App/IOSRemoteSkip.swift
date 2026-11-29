@@ -68,7 +68,7 @@ import TVCore
         pendingAction = nil; segments = []; remote = []
         pass = RemoteEpisodeSkipPass(); attempts = 0; retryAt = .distantPast
     }
-    func refreshLocal(settings: EpisodeSkipSettings, duration: Double, chapters: [KSPlaybackChapter], sessionID: String) {
+    func refreshLocal(settings: EpisodeSkipSettings, duration: Double, chapters: [PlaybackChapter], sessionID: String) {
         guard duration.isFinite, duration > 0, !live else { return }
         let chapters = chapters.map { RemoteEpisodeSkipChapter(time: $0.start, title: $0.title, end: $0.end) }
         let next = Input(session: sessionID, settings: settings, duration: duration.rounded(), chapters: chapters)
@@ -97,7 +97,7 @@ import TVCore
         cache.append(CachedPlan(address: channel.url, episode: episode, playlist: channel.playback?.discPlaylist,
                                 duration: duration.rounded(), expires: now + 3600, segments: combined))
     }
-    func tick(settings: EpisodeSkipSettings, duration: Double, chapters: [KSPlaybackChapter], sessionID: String, ready: Bool, allowAutomatic: Bool) {
+    func tick(settings: EpisodeSkipSettings, duration: Double, chapters: [PlaybackChapter], sessionID: String, ready: Bool, allowAutomatic: Bool) {
         guard duration.isFinite, duration > 0, !live else { return }
         refreshLocal(settings: settings, duration: duration, chapters: chapters, sessionID: sessionID)
         let local = segments.filter { $0.source == "手动" || $0.source == "章节" }

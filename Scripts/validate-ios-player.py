@@ -73,9 +73,9 @@ filters = {name: linked(symbol) for name, symbol in {
 for name, present in filters.items():
     if not present:
         errors.append(f'Missing linked playback filter: {name}')
-ksplayer = 'KSMEPlayer' in live and 'KSPlaybackEngine' in live
-if not ksplayer:
-    errors.append('KSPlayer and the active iOS engine are not both linked')
+ksplayer = any(name in live for name in ('KSMEPlayer', 'KSPlaybackEngine', 'KSPlayer.build/', 'FFmpegKit.build/'))
+if ksplayer:
+    errors.append('Legacy playback objects are linked into the iOS app')
 for symbol in ['ff_av3a_parser', 'tv_av3a_decode']:
     if not linked(symbol):
         errors.append(f'Missing AV3A parser/implementation: {symbol}')
@@ -88,14 +88,6 @@ disc = {symbol: linked(symbol) for symbol in ['bd_open_stream', 'bd_read', 'bd_s
 for symbol, present in disc.items():
     if not present:
         errors.append(f'Missing linked disc reader: {symbol}')
-dolby_conversion = {symbol: linked(symbol) for symbol in [
-    'tv_dolby_converter_create', 'tv_dolby_convert_p7_to_p81',
-    'tv_dolby_converter_flush', 'tv_dolby_converter_free',
-    'ff_dovi_rpu_parse', 'ff_dovi_get_metadata', 'ff_dovi_rpu_generate',
-]}
-for symbol, present in dolby_conversion.items():
-    if not present:
-        errors.append(f'Missing linked P7 to P8.1 converter: {symbol}')
 asr_symbols = {symbol: linked(symbol) for symbol in [
     'tvasr_create', 'tvasr_transcribe', 'tvasr_cancellation_cancel', 'tvasr_destroy',
     'SherpaOnnxCreateOnlineRecognizer', 'SherpaOnnxDecodeOnlineStream',
@@ -144,9 +136,15 @@ if bridge.is_file():
     aether_bound = bool(re.search(r'\(undefined\).* _avcodec_open2 \(from AetherLibavcodec\)', imports))
 if not aether_bound:
     errors.append('YingxiaAether must import avcodec_open2 from AetherLibavcodec')
+bridge_map = output / 'ios-aether-linkmap.txt'
+bridge_live = bridge_map.read_text(errors='replace').split('# Dead Stripped Symbols:')[0] if bridge_map.is_file() else ''
+dolby_conversion = {symbol: bool(re.search(r'(?m)^0x[0-9A-Fa-f]+\s+0x[0-9A-Fa-f]+\s+\[\s*\d+\]\s+_' + symbol + r'\s*$', bridge_live))
+                    for symbol in ('dovi_parse_unspec62_nalu', 'dovi_convert_rpu_with_mode', 'dovi_write_unspec62_nalu')}
+if not all(dolby_conversion.values()):
+    errors.append('Aether bridge link map does not contain the Dolby Vision RPU conversion path')
 app_libraries = subprocess.check_output(['otool', '-L', str(executable)], text=True)
 if '@rpath/YingxiaAether.framework/YingxiaAether' not in app_libraries:
-    errors.append('App does not link the selectable Aether playback bridge')
+    errors.append('App does not link the Aether playback bridge')
 for name in LIBRARIES:
     if not (app / 'Frameworks' / (name + '.framework') / name).is_file():
         errors.append('Missing Aether runtime library: ' + name)
@@ -155,6 +153,7 @@ if not (app / 'AetherNotices.txt').is_file():
 report = {
     'validation_kind': 'linked-binary inspection; no device runtime execution',
     'ksplayer_linked': ksplayer, 'aether_ffmpeg_binding_verified': aether_bound,
+    'static_ffmpeg_scope': 'TVMedia input adapter functions; codec presence is not device playback verification',
     'decoders': codecs, 'demuxers': formats, 'protocols': protocols, 'filters': filters, 'disc_reader': disc,
     'avs_native_implementations': avs,
     'dolby_p7_to_p81': dolby_conversion,

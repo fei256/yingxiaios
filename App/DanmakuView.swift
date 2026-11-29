@@ -54,7 +54,7 @@ import TVCore
         speedValue = { Double(player.rate) }
     }
     #if os(iOS)
-    init(engine: KSPlaybackEngine) {
+    init(engine: PlaybackEngine) {
         observesTransport = true
         positionValue = { engine.displayPosition }; durationValue = { engine.duration }
         seekValue = { engine.seekFromUser(to: $0) }; playValue = { engine.play() }
@@ -86,7 +86,7 @@ struct DanmakuOverlay: View {
         self.comments = comments; self.opacity = opacity; self.revision = revision; self.sourceID = sourceID
     }
     #if os(iOS)
-    init(engine: KSPlaybackEngine, comments: [Danmaku], opacity: Double = 0.9, revision: String = "", sourceID: String? = nil) {
+    init(engine: PlaybackEngine, comments: [Danmaku], opacity: Double = 0.9, revision: String = "", sourceID: String? = nil) {
         _playbackClock = State(initialValue: DanmakuPlaybackClock(engine: engine))
         self.comments = comments; self.opacity = opacity; self.revision = revision; self.sourceID = sourceID
     }
@@ -705,7 +705,7 @@ struct DanmakuListView: View {
         playbackClock = DanmakuPlaybackClock(player: player); self.comments = comments; self.chosen = chosen
     }
     #if os(iOS)
-    init(engine: KSPlaybackEngine, comments: [Danmaku], embedded: Bool = false, chosen: @escaping () -> Void = {}) {
+    init(engine: PlaybackEngine, comments: [Danmaku], embedded: Bool = false, chosen: @escaping () -> Void = {}) {
         playbackClock = DanmakuPlaybackClock(engine: engine); self.comments = comments; self.embedded = embedded; self.chosen = chosen
     }
     #endif

@@ -1,8 +1,8 @@
 # 映匣 Yingxia · iOS
 
-映匣的独立 iOS 源码，面向 iPhone / iPad，最低 iOS 16.1。当前版本为 **1.8.14**，支持 Python、Node、QuickJS、FFmpeg、KSPlayer、原盘读取和离线语音字幕；iOS 不执行 JVM、JAR 或 DEX。
+映匣的独立 iOS 源码，面向 iPhone / iPad，最低 iOS 16.1。当前版本为 **1.8.14**，支持 Python、Node、QuickJS、FFmpeg、AetherEngine、原盘读取和离线语音字幕；iOS 不执行 JVM、JAR 或 DEX。
 
-默认使用 AetherEngine，可在「设置 → 播放器 → 默认播放内核」或播放页的视频菜单中切换。分离音视频、远程 DASH、原盘和直接 RTSP／RTMP／UDP 输入使用 KSPlayer。AetherEngine 打开或播放失败时会回退到 KSPlayer。AetherEngine 通过独立的动态 framework 链接其 FFmpegBuild 3.3.0。KSPlayer 和 TVMedia 使用映匣的静态 FFmpeg。
+iOS 视频、直播及视频只听模式由 YingxiaAether 统一管理播放。AetherEngine 通过独立 framework 链接其动态解码库，TVMedia 的静态 FFmpeg 供媒体输入、探测与采样使用。
 
 ## 内容
 

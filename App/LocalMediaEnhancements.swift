@@ -24,8 +24,8 @@ import TVCore
     @PerceptionIgnored private let catalog: CatalogDanmakuModel
     @PerceptionIgnored private weak var player: AVPlayer?
     #if os(iOS)
-    @PerceptionIgnored private weak var engine: KSPlaybackEngine?
-    func begin(channel: Channel, sessionID: String, engine: KSPlaybackEngine) {
+    @PerceptionIgnored private weak var engine: PlaybackEngine?
+    func begin(channel: Channel, sessionID: String, engine: PlaybackEngine) {
         begin(channel: channel, sessionID: sessionID, player: nil)
         self.engine = engine
     }

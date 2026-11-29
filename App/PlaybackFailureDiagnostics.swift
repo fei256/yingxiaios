@@ -4,7 +4,7 @@ import Foundation
 /// Diagnostic reports retain only the known domain and numeric cause chain.
 enum PlaybackFailureDiagnostics {
     static func codes(_ error: Error) -> String {
-        let known: Set<String> = ["KSPlayerErrorDomain", "KSPlayer.DolbyVision", "KSPlayer.NativeCodec", "NSOSStatusErrorDomain",
+        let known: Set<String> = ["YingxiaAether", "Yingxia.AudioSession", "NSOSStatusErrorDomain",
                                   "NSURLErrorDomain", "AVFoundationErrorDomain", "CoreMediaErrorDomain",
                                   "NSCocoaErrorDomain"]
         var current: NSError? = error as NSError

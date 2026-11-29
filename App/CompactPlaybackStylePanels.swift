@@ -6,7 +6,7 @@ import TVCore
 struct CompactSubtitleStylePanel: View {
     let section: String
     let subtitles: ExternalSubtitles
-    let engine: KSPlaybackEngine
+    let engine: PlaybackEngine
     @State private var style = SubtitleStyle.load()
     @State private var timingStep = 0.5
     var body: some View {
