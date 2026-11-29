@@ -1,7 +1,7 @@
 import AVKit
 import UIKit
 import Combine
-internal import AetherEngine
+@_implementationOnly import AetherEngine
 
 /// The app links only this dynamic framework. Keep package and FFmpeg types inside it.
 @MainActor

@@ -164,6 +164,7 @@
       "settings": {
         "base": {
           "PRODUCT_BUNDLE_IDENTIFIER": "com.jo32.yingxia.aether",
+          "BUILD_LIBRARY_FOR_DISTRIBUTION": "YES",
           "DEFINES_MODULE": "YES",
           "SKIP_INSTALL": "YES"
         }
