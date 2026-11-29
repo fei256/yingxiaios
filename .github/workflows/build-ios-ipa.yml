@@ -15,6 +15,12 @@ on:
         required: false
         default: true
         type: boolean
+      ipa_mode:
+        description: 'IPA build mode (device for testing, archive for delivery)'
+        required: false
+        type: choice
+        default: archive
+        options: [archive, device]
       journal_preview_only:
         description: 'Run only the portrait journal layout and screenshot check'
         required: false
@@ -55,7 +61,7 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 
 concurrency:
-  group: ios-ipa-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.build_ipa == false && 'interface-only' || 'full' }}
+  group: ios-ipa-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.build_ipa == false && 'interface-only' || inputs.ipa_mode || 'archive' }}
   cancel-in-progress: false
 
 jobs:
@@ -454,6 +460,8 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       TVBOX_CACHE: ${{ github.workspace }}/build/download-cache
       CI_BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
+      IPA_MODE: ${{ inputs.ipa_mode || 'archive' }}
+      IPA_SUFFIX: ${{ inputs.ipa_mode == 'device' && '-device' || '' }}
     steps:
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, Node 24
@@ -496,7 +504,7 @@ jobs:
 
       - name: Compute stable cache fingerprints and build concurrency
         id: cache-keys
-        run: python3 Scripts/ci-build-cache.py keys --report build/ci/cache-keys.json
+        run: python3 Scripts/ci-build-cache.py keys --mode "$IPA_MODE" --report build/ci/cache-keys.json
 
       - name: Type-check native drag provider
         run: |
@@ -573,10 +581,10 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5, Node 24
         with:
-          key: ios-build-v1-${{ runner.os }}-${{ runner.arch }}-xcode16.4-jobs${{ env.JOBS }}-${{ steps.cache-keys.outputs.native }}-${{ steps.cache-keys.outputs.settings }}-${{ github.sha }}
-          restore-keys: ios-build-v1-${{ runner.os }}-${{ runner.arch }}-xcode16.4-jobs${{ env.JOBS }}-${{ steps.cache-keys.outputs.native }}-${{ steps.cache-keys.outputs.settings }}-
+          key: ${{ env.IPA_CACHE_PREFIX }}-${{ runner.os }}-${{ runner.arch }}-xcode16.4-jobs${{ env.JOBS }}-${{ steps.cache-keys.outputs.native }}-${{ steps.cache-keys.outputs.settings }}-${{ github.sha }}
+          restore-keys: ${{ env.IPA_CACHE_PREFIX }}-${{ runner.os }}-${{ runner.arch }}-xcode16.4-jobs${{ env.JOBS }}-${{ steps.cache-keys.outputs.native }}-${{ steps.cache-keys.outputs.settings }}-
           path: |
-            build/DerivedData-iOS16
+            ${{ env.IPA_DERIVED_DATA }}
             build/ios-project.json
             build/ios-project.xcodegen-cache
             build/ci/source-timestamps.json
@@ -659,8 +667,8 @@ jobs:
 
       - name: Build and validate unsigned IPA
         run: |
-          python3 Scripts/build-ios-ipa.py --check --build-number "$CI_BUILD_NUMBER" --jobs "$JOBS"
-          python3 Scripts/build-ios-ipa.py --build-number "$CI_BUILD_NUMBER" --jobs "$JOBS" 2>&1 | tee build/ci/build.log
+          python3 Scripts/build-ios-ipa.py --check --mode "$IPA_MODE" --build-number "$CI_BUILD_NUMBER" --jobs "$JOBS"
+          python3 Scripts/build-ios-ipa.py --mode "$IPA_MODE" --build-number "$CI_BUILD_NUMBER" --jobs "$JOBS" 2>&1 | tee build/ci/build.log
 
       - name: Record source timestamps for the next build
         run: python3 Scripts/ci-build-cache.py save-timestamps --report build/ci/timestamp-save.json
@@ -672,7 +680,7 @@ jobs:
         with:
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
           path: |
-            build/DerivedData-iOS16
+            ${{ env.IPA_DERIVED_DATA }}
             build/ios-project.json
             build/ios-project.xcodegen-cache
             build/ci/source-timestamps.json
@@ -682,14 +690,14 @@ jobs:
         id: ipa-artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, Node 24
         with:
-          name: Yingxia-iOS-build${{ env.CI_BUILD_NUMBER }}-unsigned
+          name: Yingxia-iOS-build${{ env.CI_BUILD_NUMBER }}${{ env.IPA_SUFFIX }}-unsigned
           path: |
-            artifacts/latest/*.ipa
-            artifacts/latest/SHA256SUMS.txt
-            artifacts/latest/ipa-delivery.json
-            artifacts/latest/ipa-validation.json
-            artifacts/latest/player-validation.json
-            artifacts/latest/native-deployment.json
+            ${{ env.IPA_DELIVERY_DIR }}/*.ipa
+            ${{ env.IPA_DELIVERY_DIR }}/SHA256SUMS.txt
+            ${{ env.IPA_DELIVERY_DIR }}/ipa-delivery.json
+            ${{ env.IPA_DELIVERY_DIR }}/ipa-validation.json
+            ${{ env.IPA_DELIVERY_DIR }}/player-validation.json
+            ${{ env.IPA_DELIVERY_DIR }}/native-deployment.json
           if-no-files-found: error
           overwrite: true
           compression-level: 0
@@ -703,11 +711,17 @@ jobs:
           import json
           import os
           from pathlib import Path
-          report = json.loads(Path('artifacts/latest/ipa-delivery.json').read_text())
+          report = json.loads((Path(os.environ['IPA_DELIVERY_DIR']) / 'ipa-delivery.json').read_text())
+          xcode = report['xcode_build']
+          before, after = xcode['intermediates_before'], xcode['intermediates_after']
           text = (f"## Yingxia {report['version']} / build {report['build']}\n\n"
                   f"[Download IPA and validation reports]({os.environ['IPA_ARTIFACT_URL']})\n\n"
                   f"Minimum iOS: {report['minimum_ios']}. The IPA is unsigned; sign it before installation.\n\n"
                   f"IPA size: {report['bytes'] / 1024**2:.1f} MiB. Large compiler logs are in the separate diagnostics artifact.\n\n"
+                  f"Build mode: {report['build_mode']}. Xcode: {xcode['elapsed_seconds']:.0f} s. "
+                  f"SwiftCompile records (app / all): {xcode['app_swift_compile_records']} / {xcode['swift_compile_records']}.\n\n"
+                  f"Cached objects before / after Xcode: {before['object_files']} / {after['object_files']}. "
+                  f"Build databases: {before['build_databases']} / {after['build_databases']}.\n\n"
                   f"Source commit: `{report['source_commit']}`. Validation covers linked binaries; device playback still needs testing.\n\n"
                   f"SHA-256: `{report['sha256']}`\n")
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
@@ -718,13 +732,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, Node 24
         with:
-          name: iOS-build${{ env.CI_BUILD_NUMBER }}-logs-${{ github.run_attempt }}
+          name: iOS-build${{ env.CI_BUILD_NUMBER }}${{ env.IPA_SUFFIX }}-logs-${{ github.run_attempt }}
           path: |
             build/ci/*.log
             build/ci/*.json
-            build/ipa/*.log
-            build/ipa/*.json
-            build/ipa/*.txt
+            ${{ env.IPA_OUTPUT_DIR || 'build/ipa' }}/*.log
+            ${{ env.IPA_OUTPUT_DIR || 'build/ipa' }}/*.json
+            ${{ env.IPA_OUTPUT_DIR || 'build/ipa' }}/*.txt
             build/apple-python/**/*.log
             build/FFmpeg/**/*.log
             build/AV3A/**/*.log

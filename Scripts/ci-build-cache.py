@@ -7,6 +7,7 @@ from pathlib import Path
 
 from build_resources import build_resources
 from build_validation import sha256
+from ios_build_mode import MODES
 from source_layout import git_modes
 
 
@@ -112,6 +113,7 @@ def main():
     root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('keys', 'save-timestamps', 'restore-timestamps'))
+    parser.add_argument('--mode', choices=MODES, default='archive')
     parser.add_argument('--state', type=Path, default=root / 'build/ci/source-timestamps.json')
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
@@ -121,8 +123,11 @@ def main():
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 output.write(f"native={report['native']}\nsettings={report['settings']}\n")
         if os.environ.get('GITHUB_ENV'):
+            mode = MODES[args.mode]
             with open(os.environ['GITHUB_ENV'], 'a') as output:
                 output.write(f"JOBS={report['resources']['jobs']}\n")
+                output.write(f'IPA_CACHE_PREFIX={mode.cache_prefix}\nIPA_DERIVED_DATA={mode.derived_data}\n')
+                output.write(f'IPA_DELIVERY_DIR={mode.delivery}\nIPA_OUTPUT_DIR={mode.output}\n')
     elif args.command == 'save-timestamps':
         report = save_timestamps(root, args.state)
     else:

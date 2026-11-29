@@ -12,6 +12,7 @@ import time
 
 from build_validation import archive_failure_excerpt, require_validation_enabled
 from build_resources import build_resources
+from ios_build_mode import ARCHIVE_NAME, MODES, compile_records, intermediates
 from source_layout import check_source_layout
 from source_snapshot import native_checksums, source_checksums
 from native_deployment import inspect_link_inputs
@@ -21,6 +22,7 @@ require_validation_enabled()
 root = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--check', action='store_true', help='Check prepared dependencies and print the build command.')
+parser.add_argument('--mode', choices=MODES, default='archive', help='Release archive or incremental Release device build.')
 parser.add_argument('--build-number', type=int, help='Override the default latest build number plus one.')
 parser.add_argument('--jobs', type=int, help='Parallel build operations (default: physical cores, capped by available RAM and 8).')
 args = parser.parse_args()
@@ -34,7 +36,9 @@ host_arch = platform.machine()
 if host_arch not in ('arm64', 'x86_64'):
     parser.error('Unsupported Xcode host architecture: ' + host_arch)
 excluded_host_arch = 'arm64' if host_arch == 'x86_64' else 'x86_64'
-latest = root / 'artifacts/latest/ipa-delivery.json'
+mode = MODES[args.mode]
+derived = root / mode.derived_data
+latest = root / mode.delivery / 'ipa-delivery.json'
 previous = json.loads(latest.read_text()) if latest.exists() else {'build': '0'}
 number = args.build_number if args.build_number is not None else int(previous['build']) + 1
 if number < 1:
@@ -54,16 +58,21 @@ if not generator and not (root / 'build/tools/xcodegen/xcodegen/bin/xcodegen').i
     missing.append('XcodeGen (install on PATH or set XCODEGEN)')
 if missing:
     raise SystemExit('Run python3 Scripts/prepare-ios-dependencies.py first. Missing: ' + ', '.join(missing))
-out = root / 'build/ipa'
+out = root / mode.output
+link_maps = derived / 'LinkMaps'
+if args.mode == 'archive':
+    action_options = ['-archivePath', str(out / ARCHIVE_NAME)]
+else:
+    action_options = [f'LD_MAP_FILE_PATH[sdk=iphoneos*]={link_maps}/$(TARGET_NAME).txt']
 command = [
-    'xcodebuild', 'archive', '-project', 'Yingxia-iOS.xcodeproj', '-scheme', 'TVBox-iOS',
+    'xcodebuild', mode.action, '-project', 'Yingxia-iOS.xcodeproj', '-scheme', 'TVBox-iOS',
     '-xcconfig', 'Config/LocalIPA.xcconfig',
     '-configuration', 'Release', '-destination', 'generic/platform=iOS',
-    '-derivedDataPath', 'build/DerivedData-iOS16',
+    '-derivedDataPath', mode.derived_data,
     '-clonedSourcePackagesDirPath', 'build/SourcePackages',
     '-disableAutomaticPackageResolution', '-skipMacroValidation', '-parallelizeTargets', '-jobs', str(jobs),
     '-showBuildTimingSummary',
-    '-archivePath', str(out / 'Yingxia-local-iOS16.1.xcarchive'),
+    *action_options,
     f'CURRENT_PROJECT_VERSION={number}', 'CODE_SIGNING_ALLOWED=NO',
     'CODE_SIGNING_REQUIRED=NO', 'DEVELOPMENT_TEAM=',
     # SDK-scoped settings propagate to SwiftPM host macros too. A global
@@ -72,7 +81,7 @@ command = [
     'DEBUG_INFORMATION_FORMAT=dwarf', 'COMPILER_INDEX_STORE_ENABLE=NO',
     f'LOCAL_SWIFT_JOBS={jobs}',
 ]
-config = {'cwd': str(root), 'command': command, 'build_number': number,
+config = {'cwd': str(root), 'mode': args.mode, 'command': command, 'build_number': number,
           'source_commit': os.environ.get('GITHUB_SHA'),
           'workflow_run_url': (f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
                                if os.environ.get('GITHUB_RUN_ID') else None),
@@ -84,7 +93,7 @@ config = {'cwd': str(root), 'command': command, 'build_number': number,
               'core_compilation': 'wholemodule, -O (unchanged)',
               'debug_information': 'dwarf (no local dSYM bundle)',
               'third_party_warning_suppression': ['QuickJS'],
-              'preserved_caches': ['build/DerivedData-iOS16', 'build/SourcePackages', 'build/FFmpeg/cache'],
+              'preserved_caches': [mode.derived_data, 'build/SourcePackages', 'build/FFmpeg/cache'],
           }}
 if args.check:
     print(json.dumps(config, indent=2))
@@ -99,7 +108,7 @@ subprocess.run(['bash', str(root / 'Scripts/build-apple-ffmpeg.sh')], cwd=root, 
 subprocess.run([sys.executable, str(root / 'Scripts/prepare-ios-asr.py')], cwd=root, check=True)
 subprocess.run([sys.executable, str(root / 'Scripts/generate-ios-project.py')], cwd=root, check=True)
 if out.is_symlink():
-    raise SystemExit('Refusing to replace a symlink at build/ipa')
+    raise SystemExit(f'Refusing to replace a symlink at {out}')
 if out.exists():
     shutil.rmtree(out)
 out.mkdir(parents=True)
@@ -125,15 +134,24 @@ apply = ['git', '-C', checkout, 'apply']
 if subprocess.run([*apply, '--reverse', '--check', patch], capture_output=True).returncode:
     subprocess.run([*apply, '--check', patch], check=True)
     subprocess.run([*apply, patch], check=True)
-started = time.time()
-print(f'Building iOS IPA build {number}; log: {out / "archive.log"}', flush=True)
-with (out / 'archive.log').open('w') as log:
+if args.mode == 'device':
+    link_maps.mkdir(parents=True, exist_ok=True)
+before = intermediates(derived)
+log_path = out / f'{mode.action}.log'
+print(f'Building iOS IPA {number} ({args.mode}), log: {log_path}', flush=True)
+started = time.monotonic()
+with log_path.open('w') as log:
     result = subprocess.run(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
-(out / 'archive-result.json').write_text(json.dumps({
-    'exit_code': result.returncode, 'elapsed_seconds': round(time.time() - started, 2),
-    'log': str(out / 'archive.log'),
-}, indent=2) + '\n')
+elapsed = round(time.monotonic() - started, 2)
+measurement = {'mode': args.mode, 'exit_code': result.returncode, 'elapsed_seconds': elapsed,
+               'log': str(log_path), **compile_records(log_path),
+               'intermediates_before': before, 'intermediates_after': intermediates(derived)}
+(out / f'{mode.action}-result.json').write_text(json.dumps(measurement, indent=2) + '\n')
 if result.returncode:
-    print(archive_failure_excerpt((out / 'archive.log').read_text(errors='replace')), file=sys.stderr)
+    print(archive_failure_excerpt(log_path.read_text(errors='replace')), file=sys.stderr)
     sys.exit(result.returncode)
+if args.mode == 'device':
+    # A warm build may reuse both linked products without invoking the linker.
+    for target, name in [('TVBox-iOS', 'ios-linkmap.txt'), ('YingxiaAether', 'ios-aether-linkmap.txt')]:
+        shutil.copy2(link_maps / f'{target}.txt', out / name)
 subprocess.run([sys.executable, str(root / 'Scripts/package-ios-ipa.py'), str(out)], cwd=root, check=True)

@@ -50,7 +50,9 @@ python3 Scripts/prepare-ios-dependencies.py --av3a-archive /path/to/av3a-pinned-
 
 ### 在 Windows 上通过 GitHub Actions 构建
 
-打开仓库的 **Actions → Build iOS IPA → Run workflow**，选择 `main` 后运行。`Build number` 留空时采用 Actions 运行编号，也可以填写一个正整数。推送到 `main` 的应用、运行时、原生依赖或构建脚本修改也会自动触发构建；仅修改网站、服务或说明文档不会触发。
+打开仓库的 **Actions → Build iOS IPA → Run workflow**，选择要构建的分支。日常真机测试选 `ipa_mode = device`，正式交付选默认的 `archive`。两种模式都用 Release 配置生成 iOS 16.1 的真机 IPA，并执行相同的原生依赖、播放器和包体校验。`Build number` 留空时采用 Actions 运行编号。推送到 `main` 的构建相关修改使用 `archive`。
+
+`device` 使用独立的 Xcode 编译缓存，生成的附件名以 `-device-unsigned` 结尾。可在运行摘要查看 Xcode 用时、应用目标的 `SwiftCompile` 记录数和编译前后的对象文件数。比较增量效果时，先用同一提交和构建号连续运行两次，再只改一个 Swift 文件运行第三次。
 
 工作流使用 `macos-15-intel` 和 Xcode 16.4，优先使用已预装的 iOS 18.5 平台，下载固定版本依赖并校验 SHA-256，再调用下方相同的工程生成、归档和 IPA 检查脚本。AV3A 参考归档从 `Vendor/AV3A/SOURCE-INVENTORY.json` 记录的上游仓库及固定提交下载，源码不提交到本仓库；其原始条款仍适用，见 `Vendor/AV3A/UPSTREAM.md`。首次构建需要编译原生依赖，完成后先保存缓存，再解析 Swift 包和归档应用；网络下载失败会自动重试。
 
@@ -71,7 +73,7 @@ python3 Scripts/build-ios-ipa.py --check --build-number 1
 python3 Scripts/build-ios-ipa.py --build-number 1
 ```
 
-构建目标为 `TVBox-iOS`，Release，`generic/platform=iOS`，arm64，iPhone/iPad，最低 iOS 16.1。只检查条件时使用 `--check`，并行度可用 `--jobs 4` 调整。
+构建目标为 `TVBox-iOS`，Release，`generic/platform=iOS`，arm64，iPhone/iPad，最低 iOS 16.1。本地真机测试可加 `--mode device`，产物位于 `artifacts/latest-device/`。只检查条件时使用 `--check`，并行度可用 `--jobs 4` 调整。
 
 输出为未签名 IPA。构建号从 1 开始，文件名至少保留两位：
 

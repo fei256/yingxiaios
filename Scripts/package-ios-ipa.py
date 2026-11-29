@@ -1,4 +1,4 @@
-"""Verify the current iOS archive, then replace the latest IPA delivery."""
+"""Verify the current iOS device product and publish its IPA."""
 import hashlib
 import json
 from pathlib import Path
@@ -11,6 +11,7 @@ import argparse
 
 from build_validation import require_validation_enabled
 from ipa_archive import write_payload_zip
+from ios_build_mode import MODES
 from aether_frameworks import embed as embed_aether_frameworks
 from source_snapshot import changed_inputs, native_checksums, source_checksums
 
@@ -25,9 +26,13 @@ out = args.output.resolve()
 config = json.loads((out / 'build-command.json').read_text())
 repo = Path(__file__).resolve().parent.parent
 assert Path(config['cwd']).resolve() == repo, 'Build belongs to a different source directory'
-archive_result = json.loads((out / 'archive-result.json').read_text())
-assert archive_result['exit_code'] == 0, archive_result
-assert '** ARCHIVE SUCCEEDED **' in (out / 'archive.log').read_text()
+mode_name = config.get('mode', 'archive')
+mode = MODES[mode_name]
+if args.revalidate_tools and mode_name != 'archive':
+    parser.error('--revalidate-tools requires a completed archive')
+result_name = f'{mode.action}-result.json'
+log_name = f'{mode.action}.log'
+build_result = mode.successful_result(out)
 
 after = source_checksums(repo)
 before = json.loads((out / 'source-sha256-before.json').read_text())
@@ -60,10 +65,7 @@ native_changed = changed_inputs(native_before, native_after)
 (out / 'native-changes-during-build.json').write_text(json.dumps(native_changed, indent=2) + '\n')
 assert not native_changed, f'Native dependencies changed during build: {native_changed}'
 
-archive = out / 'Yingxia-local-iOS16.1.xcarchive'
-apps = list((archive / 'Products/Applications').glob('*.app'))
-assert len(apps) == 1, apps
-app = apps[0]
+app = mode.product(repo, out)
 embed_aether_frameworks(app / 'Frameworks', repo / 'build/SourcePackages/checkouts/FFmpegBuild')
 if args.revalidate_tools:
     archived_info = plistlib.loads((app / 'Info.plist').read_bytes())
@@ -114,7 +116,8 @@ payload = stage / 'Payload'
 payload.mkdir(parents=True, exist_ok=False)
 shutil.copytree(app, payload / app.name, symlinks=True)
 build_label = str(info['CFBundleVersion']).zfill(2)
-ipa = out / f"映匣-{info['CFBundleShortVersionString']}-build{build_label}-unsigned.ipa"
+mode_suffix = '-device' if mode_name == 'device' else ''
+ipa = out / f"映匣-{info['CFBundleShortVersionString']}-build{build_label}{mode_suffix}-unsigned.ipa"
 assert not ipa.exists(), ipa
 write_payload_zip(payload, ipa)
 with zipfile.ZipFile(ipa) as z:
@@ -125,6 +128,7 @@ with zipfile.ZipFile(ipa) as z:
     assert packaged_app_sha256 == validation['app_sha256']
 
 report = {
+    'build_mode': mode_name, 'xcode_build': build_result,
     'ipa': str(ipa), 'bytes': ipa.stat().st_size,
     'sha256': hashlib.sha256(ipa.read_bytes()).hexdigest(),
     'zip_integrity': 'passed', 'app': str(app), 'signed': False,
@@ -146,15 +150,15 @@ report = {
 (out / 'SHA256SUMS.txt').write_text(report['sha256'] + '  ' + ipa.name + '\n')
 
 # Publish only after the replacement IPA has passed every package check.
-artifacts = repo / 'artifacts'
+latest = repo / mode.delivery
+artifacts = latest.parent
 artifacts.mkdir(exist_ok=True)
-pending = artifacts / '.latest-pending'
-previous = artifacts / '.latest-previous'
-latest = artifacts / 'latest'
+pending = artifacts / f'.{latest.name}-pending'
+previous = artifacts / f'.{latest.name}-previous'
 assert not pending.exists() and not previous.exists(), 'An interrupted publication needs inspection'
 pending.mkdir()
 for name in [ipa.name, 'SHA256SUMS.txt', 'ipa-validation.json', 'source-sha256-after.json',
-             'archive.log', 'archive-result.json', 'build-command.json', 'player-validation.json',
+             log_name, result_name, 'build-command.json', 'player-validation.json',
              'native-sha256-before.json', 'native-deployment.json', 'ios-linkmap.txt']:
     shutil.copy2(out / name, pending / name)
 if args.revalidate_tools:
