@@ -1,3 +1,4 @@
+@preconcurrency import AVFoundation
 import AVKit
 import UIKit
 import Combine
