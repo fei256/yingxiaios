@@ -2323,6 +2323,7 @@ struct VideoDetailView: View {
     @Environment(\.isLocalPageActive) private var localPageActive
     @Environment(\.localDockInset) private var localDockInset
     @Environment(\.dynamicTypeSize) private var detailTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceArtworkMotion
     @Environment(\.setDetailDockHidden) private var setDetailDockHidden
     @State private var detailDockID = UUID()
     /// The source's config center, open in the app (`ConfigCenterView`).
@@ -2353,7 +2354,6 @@ struct VideoDetailView: View {
     #if os(iOS)
     @State private var detailArtworkSelection = 0
     @State private var detailArtworkPaused = false
-    @State private var detailArtworkPaint: DiscoverPaint?
     @State private var choosingDetailArtwork = false
     @State private var choosingDetailMatch = false
     @State private var showingDetailOverview = false
@@ -2361,7 +2361,7 @@ struct VideoDetailView: View {
     @State private var detailSectionsPresented = false
     @State private var mobileEpisodeGroup = 0
     @State private var mobileEpisodeGroupFlag: String?
-    @State private var detailScrollY: CGFloat = 0
+    @State private var artworkScroll = LocalCatalogArtworkScroll()
     #endif
     /// TMDB's backdrop once its picture has loaded. The source's cover stays until then, and when it never does
     /// (image.tmdb.org is blocked on some networks, #237).
@@ -3053,13 +3053,11 @@ struct VideoDetailView: View {
                 let showsPlaybackRow = CatalogDetailLayout.usesWideHero(in: geometry.size)
                     && !detailTypeSize.isAccessibilitySize && detail?.episodes.isEmpty == false
                 ZStack(alignment: .top) {
-                    (detailArtworkPaint?.color ?? Color(white: 0.22)).ignoresSafeArea()
                     LocalCatalogArtworkCarousel(video: currentVideo(), images: mobileDetailArtwork,
                                                 rotatingImages: LocalCatalogDetailArtwork.landscapes(details: tmdb.details),
                                                 presented: !choosingDetailArtwork && !choosingDetailMatch && !showingDetailOverview && !showingDetailCalendar && !detailSectionsPresented,
-                                                scrollY: detailScrollY,
-                                                selection: $detailArtworkSelection, paused: $detailArtworkPaused, paint: $detailArtworkPaint)
-                        .frame(width: width, height: height).accessibilityIdentifier("detail.poster")
+                                                heroHeight: height, scroll: artworkScroll,
+                                                selection: $detailArtworkSelection, paused: $detailArtworkPaused)
                     ScrollView {
                         WithPerceptionTracking {
                             VStack(alignment: .leading, spacing: 20) {
@@ -3068,7 +3066,7 @@ struct VideoDetailView: View {
                                     VStack(alignment: .leading, spacing: 24) {
                                         VStack(alignment: .leading, spacing: 12) {
                                             if showsPlaybackRow {
-                                                playControl.centeredCatalogPlaybackRow(in: width)
+                                                mobilePlayControl(in: geometry.size).centeredCatalogPlaybackRow(in: width)
                                             }
                                             episodePanel
                                         }
@@ -3079,16 +3077,12 @@ struct VideoDetailView: View {
                             }
                             .padding(.top, geometry.size.height * 0.20)
                             .padding(.horizontal, 20).padding(.bottom, 40)
-                            .background {
-                                GeometryReader { position in
-                                    Color.clear.preference(key: CatalogDetailScrollOffset.self,
-                                                           value: -position.frame(in: .named("catalog.source.detail.scroll")).minY)
-                                }
-                            }
+                            .onGeometryChange(for: CGFloat.self) { [reduceArtworkMotion] position in
+                                reduceArtworkMotion ? 0 : -position.frame(in: .named("catalog.source.detail.scroll")).minY
+                            } action: { artworkScroll.offset = $0 }
                         }
                     }.scrollIndicators(.hidden)
                         .coordinateSpace(name: "catalog.source.detail.scroll")
-                        .onPreferenceChange(CatalogDetailScrollOffset.self) { detailScrollY = $0 }
                 }
             }
         }
@@ -3097,17 +3091,22 @@ struct VideoDetailView: View {
         .ignoresSafeArea(edges: .top)
     }
 
+    private func mobilePlayControl(in viewport: CGSize) -> some View {
+        playControl.padding(.bottom, detail?.episodes.isEmpty == false ? viewport.height * 0.05 : 0)
+    }
+
     private func mobileDetailHeader(size: CGSize, showsPlaybackRow: Bool) -> some View {
         WithPerceptionTracking {
             let centered = CatalogDetailLayout.usesWideHero(in: size)
+            let metadata = mobileSourceMetadata
             let identity = VStack(alignment: centered ? .center : .leading, spacing: 10) {
                 LocalCatalogDetailTitle(title: tmdb.details?.name ?? currentVideo().name, logo: tmdb.details?.logo,
                                         width: size.width, centered: centered)
                     .id(tmdb.details?.logo)
                 LocalCatalogRatingsRow(details: tmdb.details, centered: centered)
-                LocalCatalogMetadataPills(details: tmdb.details, year: mobileSourceMetadata.year,
-                                          area: mobileSourceMetadata.area, remarks: mobileSourceMetadata.remarks,
-                                          source: SourceLabel(client.site.name).text, category: mobileSourceMetadata.type,
+                LocalCatalogMetadataPills(details: tmdb.details, year: metadata.year,
+                                          area: metadata.area, remarks: metadata.remarks,
+                                          source: SourceLabel(client.site.name).text, category: metadata.type,
                                           centered: centered)
                     .accessibilityValue(mobileTMDBStatus)
             }.detailReadableContent()
@@ -3117,7 +3116,7 @@ struct VideoDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.top, CatalogDetailLayout.identityTopInset(in: size))
                 } else {
-                    CatalogDetailHero(size: size) { identity } actions: { playControl }
+                    CatalogDetailHero(size: size) { identity } actions: { mobilePlayControl(in: size) }
                 }
                 playbackBanner
                 if tmdb.phase == .ambiguous || tmdb.phase == .failed || tmdb.phase == .looking { tmdbStatus }
@@ -3248,14 +3247,17 @@ struct VideoDetailView: View {
     #if os(iOS)
     private func mobileEpisodePanel(_ items: [Episode]) -> some View {
         let metadata = tmdb.episodes(items)
+        let flag = activeFlag
+        let history = watchHistories
+        let displayVideo = currentVideo()
         let entries = LocalCatalogDetailEpisode.entries(items, metadata: metadata, details: tmdb.details,
-                                                        sourceTitle: currentVideo().name, flag: activeFlag, fileDetails: episodeDetails)
-        let histories = LocalCatalogDetailEpisode.histories(items, entries: watchHistories)
+                                                        sourceTitle: displayVideo.name, flag: flag, fileDetails: episodeDetails)
+        let histories = LocalCatalogDetailEpisode.histories(items, entries: history)
         let ordered = LocalCatalogDetailRules.ordered(entries.map(\.key))
         let count = (entries.count + LocalCatalogDetailRules.groupSize - 1) / LocalCatalogDetailRules.groupSize
-        let selection = DetailPlaybackSelection(episodes: items, activeFlag: activeFlag, selectedEpisode: selectedEpisode, history: watchHistories)
+        let selection = DetailPlaybackSelection(episodes: items, activeFlag: flag, selectedEpisode: selectedEpisode, history: history)
         let continuationIndex = ordered.firstIndex { entries[$0.index].id == selection.episode?.id } ?? 0
-        let group = mobileEpisodeGroupFlag == activeFlag ? min(mobileEpisodeGroup, max(0, count - 1)) : continuationIndex / LocalCatalogDetailRules.groupSize
+        let group = mobileEpisodeGroupFlag == flag ? min(mobileEpisodeGroup, max(0, count - 1)) : continuationIndex / LocalCatalogDetailRules.groupSize
         let visible = LocalCatalogDetailRules.page(ordered, group: group, descending: reversesEpisodes).map { entries[$0.index] }
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
@@ -3266,7 +3268,7 @@ struct VideoDetailView: View {
                                 let start = index * LocalCatalogDetailRules.groupSize + 1
                                 let end = min((index + 1) * LocalCatalogDetailRules.groupSize, entries.count)
                                 Button {
-                                    mobileEpisodeGroupFlag = activeFlag; mobileEpisodeGroup = index
+                                    mobileEpisodeGroupFlag = flag; mobileEpisodeGroup = index
                                 } label: {
                                     if index == group { Label("\(start)–\(end)", systemImage: "checkmark") }
                                     else { Text("\(start)–\(end)") }
@@ -3305,7 +3307,12 @@ struct VideoDetailView: View {
             ScrollViewReader { rail in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
-                        ForEach(visible) { value in WithPerceptionTracking { mobileEpisodeButton(value, selection: selection, history: histories[value.id]).id(value.id) } }
+                        ForEach(visible) { value in
+                            WithPerceptionTracking {
+                                mobileEpisodeButton(value, displayVideo: displayVideo, selection: selection, history: histories[value.id])
+                                    .id(value.id)
+                            }
+                        }
                     }.padding(.horizontal, 20).padding(.vertical, 2)
                 }
                 .onAppear {
@@ -3314,18 +3321,18 @@ struct VideoDetailView: View {
                 .appOnChange(of: selection.episode?.id) { _, id in
                     if let id, visible.contains(where: { $0.id == id }) { rail.scrollTo(id, anchor: .center) }
                 }
-            }.padding(.horizontal, -20).id("\(activeFlag):\(group):\(reversesEpisodes)")
+            }.padding(.horizontal, -20).id("\(flag):\(group):\(reversesEpisodes)")
         }
-        .appOnChange(of: activeFlag) { _, _ in mobileEpisodeGroupFlag = nil; mobileEpisodeGroup = 0 }
+        .appOnChange(of: flag) { _, _ in mobileEpisodeGroupFlag = nil; mobileEpisodeGroup = 0 }
         .accessibilityIdentifier("detail.episodes")
     }
 
-    private func mobileEpisodeButton(_ value: LocalCatalogDetailEpisode, selection: DetailPlaybackSelection,
+    private func mobileEpisodeButton(_ value: LocalCatalogDetailEpisode, displayVideo: Video, selection: DetailPlaybackSelection,
                                      history: PlaybackHistoryEntry?) -> some View {
         let episode = value.episode
         let saved = download(episode)
         return Button { selectedEpisode = episode; requestPlayback(episode) } label: {
-            LocalCatalogDetailEpisodeCard(value: value, video: currentVideo(),
+            LocalCatalogDetailEpisodeCard(value: value, video: displayVideo,
                                           backdrop: tmdb.details?.backdrop,
                                           loading: loadingEpisode == episode.id,
                                           width: CatalogDetailLayout.cardWidth(in: containerWidth),
@@ -3376,7 +3383,7 @@ struct VideoDetailView: View {
                                 .font(.system(size: 14, weight: flag == activeFlag ? .semibold : .regular))
                                 .padding(.horizontal, 15).padding(.vertical, 9)
                                 .foregroundStyle(flag == activeFlag ? Color.black.opacity(0.88) : .white.opacity(0.85))
-                                .background(flag == activeFlag ? Brand.amber : .white.opacity(0.08), in: Capsule())
+                                .background(flag == activeFlag ? Brand.amber : .catalogInactiveSourceFill, in: Capsule())
                                 .frame(minHeight: 44).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain).accessibilityIdentifier("detail.line." + flag)

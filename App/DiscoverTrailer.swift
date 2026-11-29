@@ -32,6 +32,7 @@ actor DiscoverTrailerResolver {
     private var retrying = false
     private var generation = 0
     private var attempt = UUID()
+    private var paused = false
 
     init() {
         player.isMuted = true
@@ -77,12 +78,17 @@ actor DiscoverTrailerResolver {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == requestGeneration, self.attempt == requestAttempt else { return }
-                if time.seconds > 0.05, self.player.currentItem?.status == .readyToPlay {
+                if !self.ready, time.seconds > 0.05, self.player.currentItem?.status == .readyToPlay {
                     self.ready = true
                 }
             }
         }
-        player.play()
+        if !paused { player.play() }
+    }
+    func setPaused(_ value: Bool) {
+        paused = value
+        if value { player.pause() }
+        else if looper != nil { player.play() }
     }
     private func failed(_ trailer: TMDBMatch.Trailer, stream: DiscoverTrailerResolver.Stream, generation requestGeneration: Int, attempt requestAttempt: UUID) {
         guard generation == requestGeneration, attempt == requestAttempt, !retrying else { return }
@@ -122,6 +128,7 @@ struct DiscoverTrailer: View {
     /// Mac: the leading part of the frame that lies under the floating sidebar. It shows a mirrored, blurred copy of
     /// the video, as `backgroundExtensionEffect()` does for SwiftUI content, which can't reach this layer.
     var mirrorWidth: CGFloat = 0
+    var paused = false
     var readyChanged: (Bool) -> Void = { _ in }
     @State private var playback = DiscoverTrailerPlayback()
     var body: some View {
@@ -131,7 +138,11 @@ struct DiscoverTrailer: View {
                 .animation(.easeOut(duration: 0.4), value: playback.ready)
                 .accessibilityHidden(true)
                 .appOnChange(of: playback.ready) { _, ready in readyChanged(ready) }
-                .task(id: trailer) { await playback.load(trailer) }
+                .appOnChange(of: paused) { _, value in playback.setPaused(value) }
+                .task(id: trailer) {
+                    playback.setPaused(paused)
+                    await playback.load(trailer)
+                }
                 .onDisappear { playback.stop() }
         }
     }
@@ -211,7 +222,9 @@ private struct DiscoverTrailerLayer: UIViewRepresentable {
         }
     }
     func makeUIView(context: Context) -> Host { let view = Host(); view.video.player = player; return view }
-    func updateUIView(_ view: Host, context: Context) { view.video.player = player }
+    func updateUIView(_ view: Host, context: Context) {
+        if view.video.player !== player { view.video.player = player }
+    }
     static func dismantleUIView(_ view: Host, coordinator: ()) { view.video.player = nil }
 }
 #endif

@@ -533,7 +533,7 @@ jobs:
             Sources/TVCore/LocalDockLayout.swift Tests/NavigationState/main.swift -o build/ci/navigation-state-checks
           build/ci/navigation-state-checks
           xcrun swiftc -typecheck -swift-version 6 -target arm64-apple-ios16.1 \
-            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" App/LocalSettingsAppearance.swift
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" App/LibraryAtmosphere.swift App/LocalSettingsAppearance.swift
           xcrun swiftc -frontend -parse -swift-version 6 -target arm64-apple-ios16.1 \
             -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" App/*.swift
 

@@ -5,18 +5,11 @@ import TVCore
 #if os(iOS)
 /// Home and source details share everything after the source's episode controls.
 struct CatalogDetailSections: View {
-    @Environment(Store.self) private var store
-    @Environment(\.isLocalPageActive) private var pageActive
-    @Environment(\.scenePhase) private var scenePhase
     let details: TMDBMatch.Details
     var overview = ""
     var openOverview: (() -> Void)? = nil
     var presentationChanged: (Bool) -> Void = { _ in }
-    @State private var still: CatalogDetailStill?
     @State private var calendarShown = false
-    @State private var trailerOperation: Task<Void, Never>?
-    @State private var trailerLoading = false
-    @State private var trailerFailed = false
 
     private var item: TMDBCatalog.Item {
         TMDBCatalog.Item(id: details.id, mediaType: details.mediaType, name: details.name,
@@ -33,7 +26,6 @@ struct CatalogDetailSections: View {
         }
     }
     private var seasons: [TMDBMatch.SeasonSummary] { details.seasons.filter { $0.number > 0 } }
-    private var presenting: Bool { still != nil || calendarShown || trailerLoading }
 
     var body: some View {
         WithPerceptionTracking {
@@ -53,30 +45,15 @@ struct CatalogDetailSections: View {
                 if let studios = details.studios, !studios.isEmpty { studioRail(studios) }
                 if !details.genres.isEmpty || details.genreItems?.isEmpty == false { genres }
                 if details.mediaType == .tv, !seasons.isEmpty || details.nextEpisode != nil { calendarAction }
-                if let images = details.stills, !images.isEmpty { stillRail(images) }
-                if details.playableTrailer != nil { trailer }
                 facts
                 if let recommendations = details.recommendations, !recommendations.isEmpty { related(recommendations) }
                 Link(destination: details.link) { Label(L10n.text("View on TMDB"), systemImage: "arrow.up.right.square") }
                     .font(.footnote).frame(maxWidth: .infinity).padding(.vertical, 15)
                     .accessibilityIdentifier("discover.detail.tmdb")
             }
-            .onAppear { presentationChanged(presenting) }
-            .appOnChange(of: presenting) { _, value in presentationChanged(value) }
-            .appOnChange(of: pageActive) { _, active in if !active { cancelTrailer() } }
-            .onDisappear { cancelTrailer(); presentationChanged(false) }
-            .sheet(item: $still) { selection in
-                NavigationStack {
-                    TMDBArtwork(url: selection.url, maxPixels: 2400, fill: false)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.black).ignoresSafeArea(edges: .bottom)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button(L10n.text("Done")) { still = nil }
-                            }
-                        }
-                }.preferredColorScheme(.dark)
-            }
+            .onAppear { presentationChanged(calendarShown) }
+            .appOnChange(of: calendarShown) { _, value in presentationChanged(value) }
+            .onDisappear { presentationChanged(false) }
             .localGlassDialog(isPresented: $calendarShown, title: "播出日历", maxWidth: 510, layout: .calendar) {
                 DiscoverBroadcastCalendarView(item: item, seasons: seasons, details: details)
             }
@@ -171,61 +148,6 @@ struct CatalogDetailSections: View {
                 .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
         }.buttonStyle(.plain).padding(.horizontal, 20).accessibilityIdentifier("discover.detail.calendar")
     }
-    private func stillRail(_ images: [URL]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            heading(L10n.text("Stills"))
-            DiscoverRail(arrowCenter: 73) {
-                LazyHStack(spacing: 13) {
-                    ForEach(images, id: \.self) { url in
-                        DiscoverButton { still = CatalogDetailStill(url: url) } label: {
-                            PosterImage(url: url).frame(width: 260, height: 146.25)
-                                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                        }.buttonStyle(.plain).accessibilityLabel("查看剧照").accessibilityIdentifier("discover.detail.still")
-                    }
-                }.padding(.horizontal, 20)
-            }
-        }
-    }
-    private var trailer: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            heading(L10n.text("Trailer"))
-            Button { playTrailer() } label: {
-                PosterImage(url: details.backdrop ?? details.poster).frame(height: 210)
-                    .overlay { Image(systemName: "play.fill").font(.system(size: 28)).frame(width: 64, height: 64).glassSurface(.regular, in: Circle()) }
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }.buttonStyle(.plain).disabled(trailerLoading).padding(.horizontal, 20)
-                .accessibilityLabel("播放预告片").accessibilityIdentifier("discover.detail.trailer")
-            if trailerLoading {
-                HStack {
-                    ProgressView(); Text("正在加载预告片…").font(.subheadline)
-                    Spacer()
-                    Button("取消") { cancelTrailer() }.frame(minHeight: 44)
-                }.padding(.horizontal, 20)
-            }
-            if trailerFailed {
-                HStack {
-                    Text(L10n.text("Trailer Unavailable")).font(.subheadline).foregroundStyle(.secondary)
-                    Spacer()
-                    Button(L10n.text("Try Again")) { playTrailer() }.frame(minHeight: 44)
-                }.padding(.horizontal, 20)
-            }
-        }
-    }
-    private func playTrailer() {
-        guard pageActive, scenePhase == .active, !trailerLoading, let trailer = details.playableTrailer else { return }
-        trailerOperation?.cancel(); trailerFailed = false; trailerLoading = true
-        trailerOperation = Task {
-            let stream = await DiscoverTrailerResolver.shared.resolve(trailer)
-            guard !Task.isCancelled else { return }
-            trailerLoading = false; trailerOperation = nil
-            guard let stream else { trailerFailed = true; return }
-            store.playing = Channel(name: details.name + " · " + L10n.text("Trailer"), url: stream.url, headers: stream.headers)
-            PictureInPicture.shared.stop()
-        }
-    }
-    private func cancelTrailer() {
-        trailerOperation?.cancel(); trailerOperation = nil; trailerLoading = false
-    }
     private var facts: some View {
         VStack(alignment: .leading, spacing: 14) {
             heading(L10n.text("Information"))
@@ -266,8 +188,6 @@ struct CatalogDetailSections: View {
         Text(title).font(.system(size: 19, weight: .semibold)).padding(.horizontal, 20)
     }
 }
-
-private struct CatalogDetailStill: Identifiable { let url: URL; var id: URL { url } }
 
 /// Sources without a TMDB match still retain their useful credits and metadata.
 struct CatalogSourceDetailSections: View {

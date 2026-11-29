@@ -238,6 +238,11 @@ struct LocalCatalogSourceMetadata {
     }
 }
 
+/// Only the backdrop observes scroll updates, so parallax doesn't invalidate the episode list.
+@MainActor @Perceptible final class LocalCatalogArtworkScroll {
+    var offset: CGFloat = 0
+}
+
 /// Background rotation uses landscape artwork first and never starts playback.
 struct LocalCatalogArtworkCarousel: View {
     @Environment(Store.self) private var store
@@ -248,10 +253,11 @@ struct LocalCatalogArtworkCarousel: View {
     let images: [URL]
     var rotatingImages: [URL]? = nil
     var presented = true
-    var scrollY: CGFloat = 0
+    let heroHeight: CGFloat
+    let scroll: LocalCatalogArtworkScroll
     @Binding var selection: Int
     @Binding var paused: Bool
-    @Binding var paint: DiscoverPaint?
+    @State private var paint: DiscoverPaint?
     @State private var visible = false
 
     private var current: Int { images.isEmpty ? 0 : max(0, selection) % images.count }
@@ -264,9 +270,15 @@ struct LocalCatalogArtworkCarousel: View {
         WithPerceptionTracking {
             GeometryReader { geometry in
                 WithPerceptionTracking {
-                    CatalogDetailBackdrop(paint: paint, width: geometry.size.width, heroHeight: geometry.size.height, scrollY: scrollY)
+                    ZStack(alignment: .top) {
+                        (paint?.color ?? Color(white: 0.22)).ignoresSafeArea()
+                        CatalogDetailBackdrop(paint: paint, width: geometry.size.width, heroHeight: heroHeight, scrollY: scroll.offset)
+                            .frame(width: geometry.size.width, height: heroHeight)
+                            .accessibilityIdentifier("detail.poster")
+                    }
                 }
             }
+            .allowsHitTesting(false)
             .onAppear { visible = true }
             .onDisappear { visible = false }
             .appOnChange(of: images) { _, _ in selection = 0 }

@@ -136,11 +136,20 @@ struct CatalogEpisodeHeader<Sources: View, DetailTools: View, EpisodeTools: View
     }
 }
 
+extension Color {
+    static let catalogInactiveSourceFill = Color.white.opacity(0.08)
+}
+
 struct CatalogPlaybackBackground: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let resumingVideo: Bool
 
     var body: some View {
-        Capsule().fill(Color.white.opacity(reduceTransparency ? 1 : 0.8))
+        if resumingVideo {
+            Capsule().fill(reduceTransparency ? Color(white: 0.26) : .catalogInactiveSourceFill)
+        } else {
+            Capsule().fill(Color.white.opacity(reduceTransparency ? 1 : 0.8))
+        }
     }
 }
 
@@ -149,18 +158,20 @@ struct CatalogPlaybackLabel: View {
     let subtitle: String
     let symbol: String
     let loading: Bool
+    let foreground: Color
 
     var body: some View {
         VStack(spacing: 5) {
             HStack(spacing: 8) {
-                if loading { ProgressView().controlSize(.small).tint(.black) }
+                if loading { ProgressView().controlSize(.small).tint(foreground) }
                 else { Image(systemName: symbol).font(.system(size: 19, weight: .semibold)) }
                 Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
             }
             if !subtitle.isEmpty {
-                Text(subtitle).font(.system(size: 11)).foregroundStyle(.black.opacity(0.58)).lineLimit(1)
+                Text(subtitle).font(.system(size: 11)).foregroundStyle(foreground.opacity(0.58)).lineLimit(1)
             }
         }
+        .foregroundStyle(foreground)
     }
 }
 

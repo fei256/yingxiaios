@@ -12,7 +12,7 @@ public enum LocalDockLayout {
     public static let controlHeight: CGFloat = 50
     public static let groupPadding: CGFloat = 4
     public static let maximumWidth: CGFloat = 520
-    public static let itemCount = 6
+    public static let itemCount = 5
     public static var dockHeight: CGFloat { controlHeight + 2 * groupPadding }
 
     public struct Metrics: Equatable, Sendable {

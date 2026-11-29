@@ -148,8 +148,7 @@ import TVCore
     }
 }
 
-/// Catalog layout: a 1.5:1 portrait hero, 17 pt gutters,
-/// 116 × 174 pt covers, and a wider landscape rail for the weekly trend list.
+/// Catalog shelves share 17 pt gutters on iOS and a wider landscape rail for weekly trends.
 struct DiscoverView: View {
     @Environment(Store.self) private var store
     #if os(iOS)
@@ -185,6 +184,13 @@ struct DiscoverView: View {
         GeometryReader { proxy in
             WithPerceptionTracking {
                 let heroHeight = DiscoverLayout.heroHeight(proxy.size.width)
+                #if os(iOS)
+                let carouselHeight = min(heroHeight, max(260, proxy.size.height * 0.48))
+                let loadingHeight = carouselHeight
+                #else
+                let carouselHeight = heroHeight
+                let loadingHeight = min(proxy.size.width * 1.5, 660)
+                #endif
                 ZStack(alignment: .top) {
                     if heroShown {
                         DiscoverHeroBackground(state: heroState, items: featured, width: proxy.size.width, height: heroHeight,
@@ -194,66 +200,77 @@ struct DiscoverView: View {
                     }
                     ScrollView {
                         WithPerceptionTracking {
+                            let sections = DiscoverSection.allCases.filter(visible)
+                            let loadingFeatured = featured.isEmpty && model.loading
+                            let hasFailures = !model.failures.isEmpty || model.collectionsFailed
+                            let emptyCatalog = !model.loading && model.pages.values.allSatisfy { $0.items.isEmpty }
                             LazyVStack(alignment: .leading, spacing: 30) {
-                                WithPerceptionTracking {
-                                    if featured.isEmpty, model.loading {
-                                        ProgressView().frame(maxWidth: .infinity).frame(height: heroShown ? min(proxy.size.width * 1.5, 660) : 160)
-                                    }
-                                    ForEach(DiscoverSection.allCases.filter(visible)) { section in
-                                        WithPerceptionTracking {
-                                            sectionView(section, width: proxy.size.width)
-                                            #if os(iOS)
-                                            if section == .hero { LocalContinueWatching() }
-                                            #endif
-                                        }
-                                    }
-                                    #if os(iOS)
-                                    if !heroShown { LocalContinueWatching() }
-                                    #endif
-                                    if !model.failures.isEmpty || model.collectionsFailed {
-                                        Button { Task { await model.load(sections: visibleSections) } } label: {
-                                            Label(L10n.text("Some lists couldn't load. Try again."), systemImage: "arrow.clockwise")
-                                                #if !os(tvOS)
-                                                .font(.subheadline).frame(maxWidth: .infinity).padding()
-                                                #endif
-                                        }
-                                        #if os(tvOS)
-                                        .controlButton().frame(maxWidth: .infinity)
-                                        #else
-                                        .buttonStyle(.plain)
+                                if loadingFeatured {
+                                    ProgressView().frame(maxWidth: .infinity).frame(height: heroShown ? loadingHeight : 160)
+                                }
+                                ForEach(sections) { section in
+                                    WithPerceptionTracking {
+                                        sectionView(section, width: proxy.size.width, carouselHeight: carouselHeight)
+                                        #if os(iOS)
+                                        if section == .hero { LocalContinueWatching() }
                                         #endif
-                                        .accessibilityIdentifier("discover.retry")
                                     }
-                                    if !model.loading, model.pages.values.allSatisfy({ $0.items.isEmpty }) {
-                                        EmptyResults(symbol: "film", title: L10n.text("No Titles Available"), message: L10n.text("Please try again later."),
-                                                     // The failure row above already offers a retry.
-                                                     action: model.failures.isEmpty && !model.collectionsFailed ? L10n.text("Try Again") : nil) { Task { await model.load(sections: visibleSections) } }
-                                    }
-                                    Button { editing = true } label: {
-                                        Label(L10n.text("Edit Layout"), systemImage: "slider.horizontal.3")
+                                }
+                                #if os(iOS)
+                                if !heroShown { LocalContinueWatching() }
+                                #endif
+                                if hasFailures {
+                                    Button { Task { await model.load(sections: visibleSections) } } label: {
+                                        Label(L10n.text("Some lists couldn't load. Try again."), systemImage: "arrow.clockwise")
                                             #if !os(tvOS)
-                                            .font(.subheadline).padding(18).glassSurface(.regular, in: Capsule())
+                                            .font(.subheadline).frame(maxWidth: .infinity).padding()
                                             #endif
                                     }
-                                    // On tvOS .plain lays its focus platter under the glass capsule; one glass control instead.
                                     #if os(tvOS)
-                                    .controlButton()
+                                    .controlButton().frame(maxWidth: .infinity)
                                     #else
                                     .buttonStyle(.plain)
                                     #endif
-                                    .frame(maxWidth: .infinity).padding(.top, 10)
-                                    HStack(spacing: 8) {
-                                        TMDBBadge()
-                                        Text(L10n.text("This product uses the TMDB API but is not endorsed or certified by TMDB."))
-                                            .font(.caption2).foregroundStyle(.white.opacity(0.5))
-                                    }.padding(.horizontal, DiscoverLayout.gutter).padding(.vertical, 20)
+                                    .accessibilityIdentifier("discover.retry")
                                 }
+                                if emptyCatalog {
+                                    EmptyResults(symbol: "film", title: L10n.text("No Titles Available"), message: L10n.text("Please try again later."),
+                                                 // The failure row above already offers a retry.
+                                                 action: hasFailures ? nil : L10n.text("Try Again")) { Task { await model.load(sections: visibleSections) } }
+                                }
+                                Button { editing = true } label: {
+                                    Label(L10n.text("Edit Layout"), systemImage: "slider.horizontal.3")
+                                        #if !os(tvOS)
+                                        .font(.subheadline).padding(18).glassSurface(.regular, in: Capsule())
+                                        #endif
+                                }
+                                // On tvOS .plain lays its focus platter under the glass capsule; one glass control instead.
+                                #if os(tvOS)
+                                .controlButton()
+                                #else
+                                .buttonStyle(.plain)
+                                #endif
+                                .frame(maxWidth: .infinity).padding(.top, 10)
+                                HStack(spacing: 8) {
+                                    TMDBBadge()
+                                    Text(L10n.text("This product uses the TMDB API but is not endorsed or certified by TMDB."))
+                                        .font(.caption2).foregroundStyle(.white.opacity(0.5))
+                                }.padding(.horizontal, DiscoverLayout.gutter).padding(.vertical, 20)
                             }
                             .padding(.bottom, 28)
                             #if os(tvOS)
                             // Without the hero the first shelf would sit under the search button.
                             .padding(.top, heroShown ? 0 : 150)
                             #endif
+                            #if os(iOS)
+                            .onGeometryChange(for: CGFloat.self) { geometry in
+                                heroShown ? min(heroHeight, -geometry.frame(in: .named("discoverScroll")).minY) : 0
+                            } action: { offset in
+                                heroState.scrollY = offset
+                                let atTop = offset <= 2
+                                if heroState.atTop != atTop { heroState.atTop = atTop }
+                            }
+                            #else
                             .background {
                                 WithPerceptionTracking {
                                     GeometryReader { geometry in
@@ -263,10 +280,13 @@ struct DiscoverView: View {
                                     }
                                 }
                             }
+                            #endif
                         }
                     }
                     .coordinateSpace(name: "discoverScroll")
+                    #if !os(iOS)
                     .modifier(DiscoverScrollObserver(offset: Binding(get: { heroState.scrollY }, set: { heroState.scrollY = $0 })))
+                    #endif
                     .scrollIndicators(.hidden)
                     .refreshable {
                         if doubanShown {
@@ -388,6 +408,7 @@ struct DiscoverView: View {
     private var previewActive: Bool {
         #if os(iOS)
         onScreen && localPageActive && scenePhase == .active && store.playing == nil && store.music.track == nil
+            && !searchShown && !calendarShown && !editing
         #else
         onScreen && scenePhase == .active
         #endif
@@ -416,14 +437,17 @@ struct DiscoverView: View {
         })
     }
 
-    @ViewBuilder private func sectionView(_ section: DiscoverSection, width: CGFloat) -> some View {
+    @ViewBuilder private func sectionView(_ section: DiscoverSection, width: CGFloat, carouselHeight: CGFloat) -> some View {
         switch section {
         case .hero:
             if !featured.isEmpty {
                 #if os(tvOS)
-                DiscoverHeroCarousel(items: featured, state: heroState, width: width, tvFocus: $tvFocus).padding(.bottom, -15)
+                DiscoverHeroCarousel(items: featured, state: heroState, width: width, height: carouselHeight, tvFocus: $tvFocus).padding(.bottom, -15)
+                #elseif os(iOS)
+                DiscoverHeroCarousel(items: featured, state: heroState, width: width, height: carouselHeight, active: previewActive)
+                    .padding(.bottom, -15)
                 #else
-                DiscoverHeroCarousel(items: featured, state: heroState, width: width).padding(.bottom, -15)
+                DiscoverHeroCarousel(items: featured, state: heroState, width: width, height: carouselHeight).padding(.bottom, -15)
                 #endif
             }
         case .douban: doubanShelves
@@ -847,6 +871,10 @@ struct DiscoverView: View {
     private var pendingItems: [TMDBCatalog.Item]?
     var id: String?
     var scrollY: CGFloat = 0
+    #if os(iOS)
+    var atTop = true
+    var paused = false
+    #endif
     var details: [String: TMDBMatch.Details] = [:]
     var paints: [String: DiscoverPaint] = [:]
     var firstKey: String?
@@ -936,8 +964,14 @@ private struct DiscoverHeroBackground: View {
                                          trailer: nil, playsTrailer: false).opacity(mix)
                     }
                 } else {
+                    #if os(iOS)
+                    let paused = state.paused || !state.atTop
+                    #else
+                    let paused = false
+                    #endif
                     DiscoverBackdrop(paint: state.paint, width: width, heroHeight: height, scrollY: state.scrollY,
-                                     trailer: state.trailer, playsTrailer: active && state.scrollY < height * 0.35)
+                                     trailer: state.trailer, playsTrailer: active && state.scrollY < height * 0.35,
+                                     trailerPaused: paused)
                     #if os(tvOS)
                         .id(state.id ?? items.first?.key)
                         .transition(.opacity)
@@ -981,6 +1015,12 @@ private struct DiscoverHeroCarousel: View {
     let items: [TMDBCatalog.Item]
     let state: DiscoverHeroState
     let width: CGFloat
+    let height: CGFloat
+    #if os(iOS)
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    #endif
     #if os(macOS)
     @State private var hovering = false
     @Environment(\.openRoute) private var openRoute
@@ -990,15 +1030,32 @@ private struct DiscoverHeroCarousel: View {
     #endif
     var body: some View {
         WithPerceptionTracking {
-            let height = DiscoverLayout.heroHeight(width)
             let selectedID = state.id ?? items.first?.key
             ZStack(alignment: .bottom) {
                 #if os(tvOS)
                 DiscoverTVHeroPager(items: items, details: state.details, selection: Binding(get: { selectedID }, set: { state.id = $0 }), focus: tvFocus)
                     .frame(width: width, height: height)
                 #elseif os(iOS)
-                DiscoverNativeHeroPager(items: items, details: state.details, dark: state.paint?.isDark ?? true, selection: Binding(get: { selectedID }, set: { state.id = $0 }),
-                                        progress: { state.pageProgress = $0 }, dragging: { state.setDragging($0) })
+                VStack(alignment: .leading, spacing: 0) {
+                    DiscoverNativeHeroPager(items: items, details: state.details, dark: state.paint?.isDark ?? true, selection: Binding(get: { selectedID }, set: { state.id = $0 }),
+                                            progress: { state.pageProgress = $0 }, dragging: { state.setDragging($0) })
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if let item = items.first(where: { $0.key == selectedID }) {
+                        HStack(spacing: 8) {
+                            RouteLink { DiscoverDetailView(item: item) } label: {
+                                Label("查看详情", systemImage: "play.rectangle").padding(.horizontal, 14)
+                                    .frame(height: 44).background(.primary.opacity(0.16), in: Capsule())
+                            }
+                            Button { state.paused.toggle() } label: {
+                                Image(systemName: state.paused ? "play.fill" : "pause.fill").frame(width: 44, height: 44)
+                                    .background(.primary.opacity(0.16), in: Circle())
+                            }
+                            .accessibilityLabel(state.paused ? "继续轮播" : "暂停轮播")
+                        }
+                        .buttonStyle(.plain).font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, DiscoverLayout.gutter)
+                    }
+                }.padding(.bottom, 24)
                 #elseif os(macOS)
                 // One title at a time: in the split view's detail a horizontal scroll view takes the sidebar's width as
                 // a content inset, which shifted every page. The arrows and the dots move between titles.
@@ -1052,7 +1109,6 @@ private struct DiscoverHeroCarousel: View {
                     items.firstIndex { $0.key == (state.id ?? items.first?.key) } ?? 0
                 }, set: { index in
                     guard items.indices.contains(index), items[index].key != selectedID else { return }
-                    state.setDragging(true)
                     withAnimation(.easeInOut(duration: 0.35)) { state.id = items[index].key }
                 })).frame(height: 24).padding(.bottom, 0)
                 #elseif os(tvOS)
@@ -1077,8 +1133,28 @@ private struct DiscoverHeroCarousel: View {
                 #endif
             }
             .frame(height: height)
+            #if os(iOS)
+            .onDisappear { state.setDragging(false) }
+            .task(id: automaticPage) {
+                guard let page = automaticPage else { return }
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                let pages = state.items
+                guard !Task.isCancelled, automaticPage == page, pages.count > 1,
+                      let index = pages.firstIndex(where: { $0.key == page }) else { return }
+                let next = (index + 1) % pages.count
+                withAnimation(next == 0 ? nil : .easeInOut(duration: 0.35)) { state.id = pages[next].key }
+            }
+            #endif
         }
     }
+
+    #if os(iOS)
+    private var automaticPage: String? {
+        guard active, state.atTop, !state.paused, !state.dragging, !reduceMotion, !voiceOver,
+              items.count > 1 else { return nil }
+        return state.id ?? items.first?.key
+    }
+    #endif
 
     #if os(macOS)
     private func heroArrow(_ symbol: String, label: String, to index: Int) -> some View {
@@ -1128,26 +1204,45 @@ private struct DiscoverNativeHeroPager: UIViewRepresentable {
             context.coordinator.pending = self
             return
         }
-        let previous = context.coordinator.parent
         context.coordinator.pending = nil
-        context.coordinator.parent = self
-        if previous.items != items || previous.details != details || previous.dark != dark { context.coordinator.needsReload = true }
-        if context.coordinator.needsReload { context.coordinator.needsReload = false; view.reloadData() }
+        context.coordinator.apply(self, to: view)
         let index = selection.flatMap { key in items.firstIndex { $0.key == key } } ?? 0
         if !items.isEmpty, view.bounds.width > 0 {
             let target = CGFloat(index) * view.bounds.width
-            if abs(view.contentOffset.x - target) > 1 {
+            if abs(view.contentOffset.x - target) <= 1 {
+                if let previousTarget = context.coordinator.animatedTarget, previousTarget != items[index].key {
+                    view.setContentOffset(CGPoint(x: target, y: 0), animated: false)
+                    context.coordinator.finish(view)
+                }
+            } else if context.coordinator.animatedTarget != items[index].key {
+                let animated = context.transaction.animation != nil
+                context.coordinator.animatedTarget = animated ? items[index].key : nil
                 dragging(true)
-                view.setContentOffset(CGPoint(x: target, y: 0), animated: context.transaction.animation != nil)
-                if context.transaction.animation == nil { context.coordinator.finish(view) }
+                view.setContentOffset(CGPoint(x: target, y: 0), animated: animated)
+                if !animated { context.coordinator.finish(view) }
             }
         }
     }
     @MainActor final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
         var parent: DiscoverNativeHeroPager
         var pending: DiscoverNativeHeroPager?
-        var needsReload = false
+        var animatedTarget: String?
         init(_ parent: DiscoverNativeHeroPager) { self.parent = parent }
+        func apply(_ next: DiscoverNativeHeroPager, to view: UICollectionView) {
+            let previous = parent
+            parent = next
+            guard previous.items == next.items else {
+                animatedTarget = nil
+                view.reloadData()
+                return
+            }
+            guard previous.dark != next.dark || previous.details != next.details else { return }
+            let changed = next.items.enumerated().compactMap { index, item -> IndexPath? in
+                guard previous.dark != next.dark || previous.details[item.key] != next.details[item.key] else { return nil }
+                return IndexPath(item: index, section: 0)
+            }
+            if !changed.isEmpty { view.reconfigureItems(at: changed) }
+        }
         var selectedIndex: Int { parent.selection.flatMap { key in parent.items.firstIndex { $0.key == key } } ?? 0 }
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { parent.items.count }
         func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize { collectionView.bounds.size }
@@ -1161,14 +1256,18 @@ private struct DiscoverNativeHeroPager: UIViewRepresentable {
             cell.contentConfiguration = UIHostingConfiguration {
                 WithPerceptionTracking {
                     Button { open?(Route { AnyView(DiscoverDetailView(item: item)) }) } label: {
-                        DiscoverHero(item: item, details: details).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        DiscoverHero(item: item, details: details).id(item.key)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }.buttonStyle(.plain).foregroundStyle(dark ? Color.white : Color.black)
                         .accessibilityIdentifier("discover.hero.\(item.key)")
                 }
             }.margins(.all, 0)
             return cell
         }
-        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { parent.dragging(true) }
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            animatedTarget = nil
+            parent.dragging(true)
+        }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard scrollView.bounds.width > 0 else { return }
             parent.progress(scrollView.contentOffset.x / scrollView.bounds.width)
@@ -1177,17 +1276,16 @@ private struct DiscoverNativeHeroPager: UIViewRepresentable {
         func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { finish(scrollView) }
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { finish(scrollView) } }
         func finish(_ scrollView: UIScrollView) {
+            animatedTarget = nil
             guard scrollView.bounds.width > 0, !parent.items.isEmpty else { parent.dragging(false); return }
             let index = min(max(Int((scrollView.contentOffset.x / scrollView.bounds.width).rounded()), 0), parent.items.count - 1)
             let selected = parent.items[index].key
-            if let next = pending {
+            if let next = pending, let view = scrollView as? UICollectionView {
                 pending = nil
-                needsReload = parent.items != next.items || parent.details != next.details || parent.dark != next.dark
-                parent = next
+                apply(next, to: view)
             }
             let current = parent.items.firstIndex { $0.key == selected } ?? 0
             parent.selection = parent.items.indices.contains(current) ? parent.items[current].key : nil
-            if needsReload, let view = scrollView as? UICollectionView { needsReload = false; view.reloadData() }
             let target = CGFloat(current) * scrollView.bounds.width
             if abs(scrollView.contentOffset.x - target) > 1 {
                 scrollView.setContentOffset(CGPoint(x: target, y: 0), animated: false)
@@ -1308,10 +1406,16 @@ private struct DiscoverHero: View {
     @AppStorage(TMDBServiceSettings.titleLogoKey) private var showTitleLogo = true
     let item: TMDBCatalog.Item
     let details: TMDBMatch.Details?
+    #if os(iOS)
+    @State private var logoAspect: CGFloat?
+    #endif
     var body: some View {
         WithPerceptionTracking {
             GeometryReader { proxy in
                 WithPerceptionTracking {
+                    #if os(iOS)
+                    mobileCaption(in: proxy.size)
+                    #else
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
                         Group {
@@ -1341,11 +1445,55 @@ private struct DiscoverHero: View {
                     .padding(.horizontal, 30).padding(.bottom, 42)
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .contentShape(Rectangle())
+                    #endif
                 }
             }
             .accessibilityElement(children: .combine)
         }
     }
+
+    #if os(iOS)
+    private func mobileCaption(in size: CGSize) -> some View {
+        let available = max(0, size.width - 2 * DiscoverLayout.gutter)
+        let captionWidth = size.width >= 700 ? min(available, size.width * 0.67) : available
+        let logoHeight = min(88, size.height * 0.24)
+        let title = Text(item.name).font(.system(size: size.width >= 700 ? 36 : 30, weight: .semibold))
+            .lineLimit(2).minimumScaleFactor(0.7)
+        let metadata = [details?.genres.prefix(2).joined(separator: " / ") ?? item.genreNames,
+                        details?.date ?? item.year.map(String.init) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        let overview = item.overview.isEmpty ? (details?.overview ?? "") : item.overview
+
+        return VStack(alignment: .leading, spacing: 9) {
+            if showTitleLogo, let logo = details?.logo {
+                ZStack(alignment: .bottomLeading) {
+                    if logoAspect == nil { title }
+                    TMDBArtwork(url: logo, maxPixels: 1000, fill: false, aspect: $logoAspect)
+                        .frame(width: min(captionWidth, 300, logoHeight * (logoAspect ?? 3)), height: logoHeight)
+                }
+                .accessibilityElement(children: .ignore).accessibilityLabel(item.name)
+            } else { title }
+            if !metadata.isEmpty || item.rating != nil {
+                HStack(spacing: 6) {
+                    if !metadata.isEmpty { Text(metadata).lineLimit(1) }
+                    if let rating = item.rating {
+                        TMDBBadge()
+                        Text(rating, format: .number.precision(.fractionLength(1)))
+                    }
+                }.font(.system(size: 14))
+            }
+            if !overview.isEmpty {
+                Text(overview).font(.system(size: 15)).lineSpacing(2).lineLimit(2)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+        .frame(width: captionWidth, alignment: .leading)
+        .padding(.leading, DiscoverLayout.gutter)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .contentShape(Rectangle())
+    }
+    #endif
 }
 
 struct DiscoverTile: View {

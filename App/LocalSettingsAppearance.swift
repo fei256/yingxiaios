@@ -50,8 +50,7 @@ private struct LocalSettingsSurface: ViewModifier {
                 Group {
                     if opaque { shape.fill(Color(uiColor: .secondarySystemGroupedBackground)) }
                     else if navigation {
-                        shape.fill(.ultraThinMaterial)
-                            .overlay { shape.fill(dark ? Color(white: 0.19).opacity(0.56) : Color.white.opacity(0.10)) }
+                        shape.fill(dark ? Color.black.opacity(0.32) : Color.white.opacity(0.40))
                     } else { shape.fill(Color.white.opacity(dark ? 0.065 : 0.55)) }
                 }
                 .shadow(color: .black.opacity(navigation ? (dark ? 0.18 : 0.08) : 0), radius: 12, y: 4)
@@ -82,7 +81,7 @@ struct LocalHomeChoiceLabel: View {
 
 extension View {
     func localSettingsCanvas() -> some View {
-        background { LocalSettingsAtmosphere() }.environment(\.localSettingsAtmosphere, true)
+        libraryBackdrop().environment(\.localSettingsAtmosphere, true)
     }
 
     func localSettingsSurface(cornerRadius: CGFloat = LocalSettingsAppearance.cornerRadius, navigation: Bool = false) -> some View {

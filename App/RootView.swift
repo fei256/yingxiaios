@@ -7,8 +7,6 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     /// Messages from the website (App/Announcements.swift); only the phone lists it, in More.
     case messages = "Messages"
     case python = "Python"
-    /// The local dock's push page owns a stack, just like Music and Search.
-    case push = "Push"
     /// Apple TV's sidebar item for the song playing, first while one is loaded; it opens the player.
     case nowPlaying = "Now Playing"
     var id: String { rawValue }
@@ -21,7 +19,6 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .history: return "我的"
         case .favorites: return "收藏"
         case .music: return "音乐"
-        case .push: return "推送"
         case .settings, .more: return "设置"
         default: break
         }
@@ -40,7 +37,6 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .manga: "book.fill"
         case .sites: "square.grid.2x2.fill"
         case .python: "chevron.left.forwardslash.chevron.right"
-        case .push: "paperplane"
         case .files: "folder.fill"
         case .favorites: "heart.fill"
         case .downloads: "arrow.down.circle.fill"
@@ -424,12 +420,6 @@ struct RootView: View {
             LiveView()
             #endif
         case .music: MusicView()
-        case .push:
-            #if os(iOS)
-            LocalPushView()
-            #else
-            EmptyView()
-            #endif
         case .manga: MangaView()
         case .sites: SitesView()
         case .python: SitesView()

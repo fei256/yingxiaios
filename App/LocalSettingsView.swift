@@ -18,6 +18,7 @@ struct LocalSettingsView: View {
                     LocalSettingsMenuSection(title: "内容来源与首页") {
                         LocalSettingsMenuRow(symbol: "list.bullet.rectangle", title: "订阅", detail: "\(store.managedSubscriptions(in: .subscription).count) 个订阅") { LocalSourceSettingsView(kind: .subscription) }
                         LocalSettingsMenuRow(symbol: "chevron.left.forwardslash.chevron.right", title: "Python", detail: "\(store.managedSubscriptions(in: .python).count) 个来源", identifier: "python") { LocalSourceSettingsView(kind: .python) }
+                        LocalSettingsMenuRow(symbol: "paperplane", title: "推送", detail: "打开分享链接或本地视频") { LocalPushView() }
                         LocalSettingsMenuRow(symbol: "house", title: "首页设置", detail: "启动时显示的页面", identifier: "首页", last: true) { LocalHomeSettingsView() }
                     }
                     LocalSettingsMenuSection(title: "播放与显示") {

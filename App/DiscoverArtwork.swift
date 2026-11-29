@@ -147,6 +147,7 @@ struct DiscoverBackdrop: View {
     let scrollY: CGFloat
     let trailer: TMDBMatch.Trailer?
     let playsTrailer: Bool
+    var trailerPaused = false
     @State private var videoReady = false
     /// Mac: the floating sidebar's width, which the split view reports as a leading inset.
     @State private var leadingInset: CGFloat = 0
@@ -218,7 +219,7 @@ struct DiscoverBackdrop: View {
         // (the inset is 0 elsewhere). An overlay, so the wider video doesn't widen the page.
         return Color.clear.frame(width: width, height: heroHeight).overlay(alignment: .trailing) {
             WithPerceptionTracking {
-                DiscoverTrailer(trailer: trailer, mirrorWidth: leadingInset) { ready in
+                DiscoverTrailer(trailer: trailer, mirrorWidth: leadingInset, paused: trailerPaused) { ready in
                     withAnimation(.easeOut(duration: 0.4)) { videoReady = ready }
                 }
                     .frame(width: width + leadingInset, height: heroHeight)

@@ -55,6 +55,7 @@ extension EnvironmentValues {
 struct LocalAppNavigation: View {
     @Environment(Store.self) private var store
     @State private var visited: Set<AppSection> = [.home]
+    @State private var searchReturnSection: AppSection = .home
     @State private var sourcePanel: LocalHomeSourceKind?
     @State private var sourcePanelBlocksInput = false
     @State private var pickedSites: [AppSection: Site] = [:]
@@ -76,7 +77,7 @@ struct LocalAppNavigation: View {
     @AppStorage(LocalHTMLHomeStore.key) private var htmlHomeData = Data()
     @AppStorage(LocalHomeTarget.storageKey) private var homeSelectionData = Data()
     let page: (AppSection) -> AnyView
-    private let entries: [AppSection] = [.home, .history, .music, .settings, .search, .push]
+    private let entries: [AppSection] = [.home, .history, .music, .settings, .search]
     private var current: AppSection {
         switch store.section {
         case .discover, .live: .home
@@ -90,7 +91,7 @@ struct LocalAppNavigation: View {
     }
     private var coveredByPlayer: Bool { store.playing != nil && !PictureInPicture.shared.hidesPlayer }
     private func reservesDockSpace(in section: AppSection) -> Bool {
-        !keyboardVisible && dockHidingDetails[section]?.isEmpty != false
+        section != .search && !keyboardVisible && dockHidingDetails[section]?.isEmpty != false
     }
     private var dockVisible: Bool { reservesDockSpace(in: current) && !(htmlHomeSelected && htmlDockHidden) }
 
@@ -109,6 +110,8 @@ struct LocalAppNavigation: View {
                                         } else if section == .home {
                                             if preparedHomeSource { LocalHTMLHomeContent { page(section) } }
                                             else { Color.clear }
+                                        } else if section == .search {
+                                            searchPage
                                         } else { page(section) }
                                     }
                                 }
@@ -165,7 +168,8 @@ struct LocalAppNavigation: View {
             .environment(\.openLocalHomeSources, { openHomeSources() })
             .onAppear { prepareHomeDestination(); visited.insert(current) }
             .task(id: sourceRevision) { prepareHomeDestination(); synchronizeSources() }
-            .appOnChange(of: store.section) { _, section in
+            .appOnChange(of: store.section) { previous, section in
+                if section == .search && previous != .search { searchReturnSection = previous }
                 if section != .home && section != .sites && section != .python {
                     homeTaps.reset(); pendingHomeNavigation = false
                 }
@@ -208,6 +212,29 @@ struct LocalAppNavigation: View {
                 MusicNowPlayingScreen().environment(store)
             }
         }
+    }
+
+    private var searchPage: some View {
+        page(.search)
+            .contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .local).onEnded { drag in
+                let delta = drag.translation
+                guard (0...24).contains(drag.startLocation.x), delta.width >= 64,
+                      delta.width >= 2 * abs(delta.height) else { return }
+                returnFromSearch()
+            })
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(action: returnFromSearch) { Image(systemName: "chevron.backward") }
+                        .accessibilityLabel("返回")
+                }
+            }
+            .accessibilityAction(.escape, returnFromSearch)
+    }
+
+    private func returnFromSearch() {
+        guard current == .search else { return }
+        store.section = searchReturnSection
     }
 
     private func stackResetID(for section: AppSection) -> UUID? {
@@ -507,7 +534,6 @@ struct LocalAppNavigation: View {
         case .music: "music.note"
         case .settings: selected ? "gearshape.fill" : "gearshape"
         case .search: "magnifyingglass"
-        case .push: selected ? "paperplane.fill" : "paperplane"
         default: entry.icon
         }
     }
@@ -519,7 +545,6 @@ struct LocalAppNavigation: View {
         case .music: "local.dock.music"
         case .settings: "local.dock.settings"
         case .search: "local.search"
-        case .push: "local.push"
         default: "local.dock." + entry.id
         }
     }

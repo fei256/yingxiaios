@@ -14,6 +14,7 @@ struct DetailPlaybackControls: View {
     private var resumePosition: Double? { selection.position(for: .resume) }
     private var reading: ReadingHistoryProgress? { selection.readingProgress }
     private var canResume: Bool { selection.canResume }
+    private var resumingVideo: Bool { reading == nil && canResume }
     private var finishedReading: Bool { reading != nil && selection.history?.completed == true }
     private var beginningLabel: String { reading == nil ? "从 00:00 开始" : "从第 1 页开始" }
     private var progress: Double {
@@ -37,7 +38,7 @@ struct DetailPlaybackControls: View {
             }
             action(.resume, title: reading == nil ? (canResume ? "继续播放" : "开始播放") : (finishedReading ? "重新阅读" : "继续阅读"),
                    subtitle: context, symbol: reading == nil ? "play.fill" : "book.fill")
-                .background { CatalogPlaybackBackground() }
+                .background { CatalogPlaybackBackground(resumingVideo: resumingVideo) }
                 .clipShape(Capsule())
         }
         .frame(maxWidth: .infinity)
@@ -58,14 +59,14 @@ struct DetailPlaybackControls: View {
     private func action(_ mode: PlaybackResumeMode, title: String, subtitle: String, symbol: String) -> some View {
         Button { start(mode) } label: {
             VStack(spacing: 5) {
-                CatalogPlaybackLabel(title: title, subtitle: subtitle, symbol: symbol, loading: busy && loadingMode == mode)
-                if canResume {
+                CatalogPlaybackLabel(title: title, subtitle: subtitle, symbol: symbol, loading: busy && loadingMode == mode,
+                                     foreground: resumingVideo ? .white : .black)
+                if reading != nil {
                     ProgressView(value: progress).progressViewStyle(.linear).tint(Brand.amber)
                         .padding(.horizontal, 10)
                 }
             }
-            .foregroundStyle(.black)
-            .padding(.vertical, canResume ? 6 : 0)
+            .padding(.vertical, reading != nil ? 6 : 0)
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: 48)
             .contentShape(Rectangle())

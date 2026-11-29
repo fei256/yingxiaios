@@ -241,8 +241,6 @@ struct GlobalSearchView: View {
                 #endif
                 .sheet(isPresented: $showFailures) { WithPerceptionTracking { failureDetails } }
                 .onAppear {
-                    // Not on iPhone and iPad: the keyboard would cover the tab bar, and a tab's root page has no back
-                    // button, so there would be no way to leave without searching.
                     #if os(macOS)
                     if model.keyword.isEmpty { inputFocused = true }
                     #endif

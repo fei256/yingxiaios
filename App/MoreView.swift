@@ -85,7 +85,6 @@ extension AppSection {
         case .music, .nowPlaying: Color(red: 1.0, green: 0.34, blue: 0.56)
         case .manga: Color(red: 1.0, green: 0.58, blue: 0.0)
         case .search: Color(red: 0.36, green: 0.60, blue: 1.0)
-        case .push: Brand.teal
         case .sites, .python: Color(red: 0.60, green: 0.46, blue: 1.0)
         case .history: Brand.amber
         case .favorites: Brand.rose

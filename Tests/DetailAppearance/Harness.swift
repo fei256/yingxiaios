@@ -26,9 +26,9 @@ private struct EpisodeHeaderHarness: View {
         GeometryReader { geometry in
             VStack(spacing: 16) {
                 Button { lastAction = "play" } label: {
-                    CatalogPlaybackLabel(title: "继续播放", subtitle: "第 201 集 · 片名与文件信息 · 00:17", symbol: "play.fill", loading: false)
-                        .foregroundStyle(.black).frame(maxWidth: .infinity, minHeight: 48)
-                        .background { CatalogPlaybackBackground() }
+                    CatalogPlaybackLabel(title: "继续播放", subtitle: "第 201 集 · 片名与文件信息 · 00:17", symbol: "play.fill", loading: false, foreground: .white)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background { CatalogPlaybackBackground(resumingVideo: true) }
                 }
                 .accessibilityIdentifier("play").centeredCatalogPlaybackRow(in: geometry.size.width)
                 CatalogEpisodeHeader(count: episodeCount, sources: ScrollView(.horizontal, showsIndicators: false) {
@@ -85,10 +85,9 @@ private struct DetailHarness: View {
                         } actions: {
                             CatalogDetailActionRow {
                                 Button { action = "play" } label: {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: "play.fill").font(.system(size: 23))
-                                        VStack(spacing: 3) { Text("继续播放").font(.system(size: 17, weight: .semibold)); Text("第 200 集 · 00:17").font(.system(size: 12)).opacity(0.6) }
-                                    }.foregroundStyle(.black).frame(maxWidth: .infinity, minHeight: 56).background(.white, in: Capsule())
+                                    CatalogPlaybackLabel(title: "继续播放", subtitle: "第 200 集 · 00:17", symbol: "play.fill", loading: false, foreground: .white)
+                                        .frame(maxWidth: .infinity, minHeight: 56)
+                                        .background { CatalogPlaybackBackground(resumingVideo: true) }
                                 }.buttonStyle(.plain).accessibilityIdentifier("fixture.play")
                             } tools: {
                                 CatalogDetailToolStrip {
