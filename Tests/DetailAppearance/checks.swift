@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main enum DetailAppearanceChecks {
     static func main() {

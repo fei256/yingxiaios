@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 enum CatalogDetailLayout {
     static func usesWideHero(in size: CGSize) -> Bool {
