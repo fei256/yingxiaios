@@ -109,7 +109,9 @@
       ],
       "settings": {
         "base": {
-          "OTHER_LDFLAGS": "$(inherited) -lc++ -lz -liconv -framework Security -framework CoreGraphics -framework Accelerate -framework CoreML",
+          "SWIFT_INCLUDE_PATHS": "$(inherited) \"$(SRCROOT)/Vendor/NativeASR/include\"",
+          "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(inherited) \"$(SRCROOT)/Vendor/NativeASR/TVASR.xcframework/ios-arm64\"",
+          "OTHER_LDFLAGS": "$(inherited) -lTVASR -lc++ -lz -liconv -framework Security -framework CoreGraphics -framework Accelerate -framework CoreML",
           "PRODUCT_NAME": "映匣",
           "PRODUCT_MODULE_NAME": "TVBox_iOS",
           "PRODUCT_BUNDLE_IDENTIFIER": "com.jo32.yingxia.ios.compare",
@@ -137,10 +139,6 @@
         }
       },
       "dependencies": [
-        {
-          "framework": "Vendor/NativeASR/TVASR.xcframework",
-          "embed": false
-        },
         {
           "target": "YingxiaAether",
           "embed": true
