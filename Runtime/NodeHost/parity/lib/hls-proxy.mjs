@@ -92,6 +92,33 @@ export class HlsProxy {
     return resource ? { context, resource, id: match[2] } : null;
   }
 
+  async openingMedia(address, signal) {
+    // Follow the first variant through the same URI and ad-filter rules used by playback.
+    for (let depth = 0; depth < 4; depth++) {
+      const entry = this.lookup(address);
+      if (!entry?.resource.playlist || entry.context.live) return [];
+      const { context, resource } = entry;
+      const page = resource.snapshot || await context.mediaCache.readWarmManifest(context.cacheOwner,
+        resource.url, resource.headers, signal, this.maxPlaylistBytes);
+      if (!page) return null;
+      if (!page.content.trimStart().startsWith('#EXTM3U') || page.content.includes('{$') || /^#EXT-X-DEFINE:/m.test(page.content)) return [];
+      if (/^#EXT-X-MEDIA:.*URI=/m.test(page.content)) context.separateRenditions = true;
+      const lines = this.rewrite(context, resource, page.content, page.url, page.headers).split('\n');
+      const first = lines.findIndex(line => line && !line.startsWith('#'));
+      if (first < 0) return [];
+      address = lines[first];
+      const child = this.lookup(address)?.resource;
+      if (child?.playlist) continue;
+      if (!child?.cachedMedia || !lines.includes('#EXT-X-ENDLIST')) return [];
+      const range = lines.slice(0, first).find(line => line.startsWith('#EXT-X-BYTERANGE:'));
+      if (!range) return [{ resource: child.cachedMedia }];
+      const match = /^#EXT-X-BYTERANGE:(\d+)@(\d+)$/.exec(range);
+      if (!match) return [];
+      return [{ resource: child.cachedMedia, start: Number(match[2]), length: Number(match[1]) }];
+    }
+    return [];
+  }
+
   rewrite(context, resource, original, sourceUrl, scopedHeaders = context.headers) {
     const collected = new Set();
     const cleaned = cleanHlsPlaylist(original, sourceUrl, {
@@ -257,14 +284,14 @@ export class HlsProxy {
       if (preview && (!context.mediaCache || context.live || context.cacheOwner?.closed)) {
         response.writeHead(504, { 'Cache-Control': 'no-store' }).end(); return true;
       }
-      if (resource.cachedMedia && context.mediaCache && !context.live) {
+      if (resource.cachedMedia && context.cacheOwner?.enabled && !context.live) {
         if (preview) {
           await context.mediaCache.preview(resource.cachedMedia, request, response); return true;
         }
         await context.mediaCache.transfer(resource.cachedMedia.owner, resource.cachedMedia, {}, request, response, signal);
         return true;
       }
-      if (resource.snapshot) {
+      if (resource.snapshot && context.cacheOwner?.enabled) {
         const snapshot = resource.snapshot;
         let content = this.rewrite(context, resource, snapshot.content, snapshot.url, snapshot.headers);
         if (preview) content = this.cacheOnlyPlaylist(content);
@@ -351,7 +378,7 @@ export class HlsProxy {
           context.live = true;
           if (context.cacheOwner) context.cacheOwner.nativeFallback = true;
         }
-        if (context.mediaCache && !context.live) {
+        if (context.cacheOwner?.enabled && !context.live) {
           // Keep only acquired finite playlists, bounded by the same memory cap
           // as a playlist read. Media blocks remain on disk, never in snapshots.
           const size = Buffer.byteLength(original);

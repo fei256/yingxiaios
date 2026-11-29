@@ -221,6 +221,7 @@ import TVCore
             store.cloudSync?.changed("favorites")
         }
         if categories.contains(.settings) {
+            let previousCache = MobileMediaServices.VideoCachePolicy(defaults: store.backupDefaults)
             if replacing { for key in store.backupDefaults.dictionaryRepresentation().keys where LocalBackupArchive.isAllowedSetting(key) { store.backupDefaults.removeObject(forKey: key) } }
             for (key, data) in value.settings {
                 let item = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as! [String: Any]
@@ -233,6 +234,12 @@ import TVCore
             DownloadLibrary.shared.simultaneous = concurrent > 0 ? min(4, concurrent) : 2
             store.autoPlayNext = store.backupDefaults.object(forKey: "autoPlayNextEpisode") as? Bool ?? true
             store.backupDefaults.removeObject(forKey: "local.hiddenFeatures")
+            let cache = MobileMediaServices.VideoCachePolicy(defaults: store.backupDefaults)
+            if cache != previousCache {
+                do {
+                    try await MobileMediaServices.configureVideoCache(enabled: cache.enabled, sizeGB: cache.sizeGB, retentionHours: cache.retentionHours)
+                } catch { Diagnostics.shared.failure("cache", "apply restored video cache settings", error) }
+            }
         }
     }
 }

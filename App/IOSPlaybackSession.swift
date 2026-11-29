@@ -147,7 +147,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
     @PerceptionIgnored private var upcomingAttempted = false
     @PerceptionIgnored private var prefetchWarm: Task<Void, Never>?
     @PerceptionIgnored private var upcomingSkipWarm: Task<Void, Never>?
-    @PerceptionIgnored private var prefetchComplete = false
+    @PerceptionIgnored private var prefetchOutcome = MobileMediaServices.PrefetchOutcome.deferred
     @PerceptionIgnored private var prefetchWarmID = UUID()
     @PerceptionIgnored private var advancing = false
     @PerceptionIgnored private var keepPausedAfterRestore = false
@@ -254,8 +254,13 @@ private final class AudioServiceObservation: @unchecked Sendable {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.needsVideoCacheActivation = enabled
-                if enabled { self.activateVideoCache() }
-                else {
+                if enabled {
+                    if self.prefetchOutcome == .unavailable { self.prefetchOutcome = .deferred }
+                    if let (_, next) = self.upcoming, next.owner == nil {
+                        self.discardUpcoming(); self.upcomingAttempted = false
+                    }
+                    self.activateVideoCache()
+                } else {
                     self.cachePreparationID = UUID(); self.cachePreparation?.cancel(); self.cachePreparation = nil
                     self.transfer.cachedBytes = nil; self.transfer.totalBytes = nil; self.transfer.cacheComplete = false
                     self.transfer.cachedRanges = []
@@ -720,6 +725,10 @@ private final class AudioServiceObservation: @unchecked Sendable {
         saveHistory(); pendingResume = pendingResume ?? position; keepPausedAfterRestore = keepPausedAfterRestore || paused
         let selections = engine.selections
         externalSubtitles.prepareForReopen()
+        if upcomingTask != nil {
+            upcomingTask?.cancel(); upcomingTask = nil; upcomingAttempted = false
+        }
+        prefetchWarmID = UUID(); prefetchWarm?.cancel(); prefetchWarm = nil
         generation = UUID()
         open(prepared, channel: channel, selections: selections); startSampler(generation: generation)
     }
@@ -954,6 +963,8 @@ private final class AudioServiceObservation: @unchecked Sendable {
         if address.scheme == "http", ["127.0.0.1", "localhost"].contains(address.host ?? ""),
            let relocated = await EmbeddedNodeHost.shared.relocate(address) { address = relocated }
         if CloudFiles.isFile(address) { address = try await CloudFiles.prepare(address) }
+        let playlistHeaders = CloudStreams.playlistHeaders(for: address)
+        if let playlistHeaders { headers.merge(playlistHeaders) { _, value in value } }
         if let source = await CloudStreams.source(for: address) {
             address = source.url; headers.merge(source.headers) { _, value in value }
         }
@@ -975,16 +986,20 @@ private final class AudioServiceObservation: @unchecked Sendable {
             return Prepared(url: disc.playbackURL, headers: [:], backingURL: address, backingHeaders: headers, disc: disc)
         }
         var descriptor = channel.playback
+        if playlistHeaders != nil {
+            descriptor = descriptor ?? PlaybackDescriptor()
+            descriptor?.format = "m3u8"
+        }
         if let audio = descriptor?.audioURL, audio.scheme == "http", ["127.0.0.1", "localhost"].contains(audio.host ?? ""),
            let relocated = await EmbeddedNodeHost.shared.relocate(audio) { descriptor?.audioURL = relocated }
         let next = Channel(name: channel.name, group: channel.group, url: address, logo: channel.logo, headers: headers,
                            skipScope: channel.skipScope, historyContext: channel.historyContext, resumePosition: channel.resumePosition,
                            subtitles: channel.subtitles, playback: descriptor)
+        let cachePolicy = MobileMediaServices.VideoCachePolicy()
         let prepared = try await MobileMediaServices.preparePlayable(next,
-            cacheEnabled: UserDefaults.standard.object(forKey: "local.videoCache.enabled") as? Bool ?? true,
-            sizeGB: max(1, min(4, UserDefaults.standard.integer(forKey: "local.videoCache.sizeGB"))),
+            cacheEnabled: cachePolicy.enabled, sizeGB: cachePolicy.sizeGB,
             adClean: UserDefaults.standard.object(forKey: "local.hlsAdClean") as? Bool ?? true, isLive: isLive,
-            quality: PlaybackQualityRegistry.selected(for: channel.url))
+            quality: PlaybackQualityRegistry.selected(for: channel.url), retentionHours: cachePolicy.retentionHours)
         return Prepared(url: prepared.url, headers: prepared.headers, owner: prepared.ownerID, backingURL: address,
                         audioURL: prepared.audioURL, audioHeaders: prepared.audioHeaders,
                         cacheIOURL: prepared.cacheIOURL, audioCacheIOURL: prepared.audioCacheIOURL)
@@ -1027,7 +1042,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
             do {
                 let prepared = try await self.prepare(next)
                 guard self.generation == active, !Task.isCancelled else { Self.release(next, prepared); return }
-                self.upcoming = (next, prepared); self.prefetchComplete = false; self.warmUpcomingIfSafe()
+                self.upcoming = (next, prepared); self.prefetchOutcome = .deferred; self.warmUpcomingIfSafe()
             } catch {
                 if !Task.isCancelled { Diagnostics.shared.record(.warning, "player", "KS next preparation: \(error.localizedDescription)") }
             }
@@ -1036,14 +1051,14 @@ private final class AudioServiceObservation: @unchecked Sendable {
     private func warmUpcomingIfSafe() {
         guard canPrefetchUpcoming, let since = healthyPrefetchSince, Date().timeIntervalSince(since) >= 3 else { return }
         if let next = upcoming?.0 { warmUpcomingOpening(next) }
-        guard !prefetchComplete, prefetchWarm == nil, let owner = upcoming?.1.owner else { return }
+        guard prefetchOutcome == .deferred, prefetchWarm == nil, let owner = upcoming?.1.owner else { return }
         let active = generation, warmID = UUID()
         prefetchWarmID = warmID
         prefetchWarm = Task { [weak self] in
             do {
-                let complete = try await MobileMediaServices.prefetchPlayback(owner)
+                let outcome = try await MobileMediaServices.prefetchPlayback(owner)
                 guard let self, self.generation == active, self.prefetchWarmID == warmID, !Task.isCancelled else { return }
-                self.prefetchComplete = complete
+                self.prefetchOutcome = outcome
             } catch {}
             if let self, self.generation == active, self.prefetchWarmID == warmID { self.prefetchWarm = nil }
         }
@@ -1058,7 +1073,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
     }
     private func discardUpcoming() {
         upcomingSkipWarm?.cancel(); upcomingSkipWarm = nil
-        prefetchWarmID = UUID(); prefetchWarm?.cancel(); prefetchWarm = nil; prefetchComplete = false
+        prefetchWarmID = UUID(); prefetchWarm?.cancel(); prefetchWarm = nil; prefetchOutcome = .deferred
         upcomingTask?.cancel(); upcomingTask = nil
         if let (channel, prepared) = upcoming { Self.release(channel, prepared) }; upcoming = nil
     }

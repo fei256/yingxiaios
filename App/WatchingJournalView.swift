@@ -63,7 +63,7 @@ private struct WatchingJournalContent: View {
     }
     var body: some View {
         WithPerceptionTracking {
-            ScrollView {
+            LibraryPageScrollView(maximumContentWidth: 860, horizontalInset: 20) {
                 WithPerceptionTracking {
                     VStack(alignment: .leading, spacing: 22) {
                         header
@@ -79,8 +79,7 @@ private struct WatchingJournalContent: View {
                             calendarPanel
                         }
                     }
-                    .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 108)
-                    .frame(maxWidth: 900).frame(maxWidth: .infinity)
+                    .padding(.top, 8).padding(.bottom, 108)
                 }
             }
             .scrollIndicators(.hidden)

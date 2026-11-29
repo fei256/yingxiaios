@@ -90,7 +90,7 @@ function description(response) {
     etag, modified: response.headers.get('last-modified') || '' };
 }
 
-async function sniffManifest(upstream, signal, timeoutMs) {
+export async function sniffManifest(upstream, signal, timeoutMs) {
   const response = upstream.response;
   if (/(?:mpegurl|dash\+xml)/i.test(response.headers.get('content-type') || '')) return true;
   if (!response.ok || !response.body || response.status === 206 && !/^bytes 0-/.test(response.headers.get('content-range') || '')) return false;
@@ -215,9 +215,8 @@ export class MediaCache {
     return resource;
   }
   async matchesSavedFile(resource, entry) {
-    if (entry.source === resource.key) return true;
-    // A catalog episode can resolve to fresh signed URLs. Compare the entity
-    // before exposing saved bytes, including for range proxies without ETags.
+    // Stable WebDAV paths can be overwritten, and signed drive URLs can rotate.
+    // Revalidate once per new playback session before exposing retained blocks.
     const total = entry.meta.total, tag = entry.meta.etag;
     const strongTag = tag && !tag.startsWith('W/');
     const positions = strongTag ? [0] : [...new Set([0, Math.floor(total / 2), Math.max(0, total - 1024)])];
@@ -229,9 +228,14 @@ export class MediaCache {
       const signal = AbortSignal.any([resource.owner.controller.signal, AbortSignal.timeout(this.idleTimeoutMs)]);
       const upstream = await this.open(resource, 'GET', `bytes=${start}-${end}`, strongTag ? tag : '', signal);
       try {
+        if (upstream.response.status === 429 || upstream.response.status >= 500) throw new Error('Saved video validation temporarily unavailable');
         const meta = description(upstream.response);
+        if (strongTag && meta?.total === total && upstream.response.status === 200) return meta.etag === tag;
         if (upstream.response.status !== 206 || meta?.total !== total || meta.start !== start || meta.end !== end) return false;
         if (strongTag) return meta.etag === tag;
+        // A mutable path without a version or modification date can change between sample offsets.
+        if (entry.source === resource.key && !entry.meta.modified) return false;
+        if (entry.meta.modified && meta.modified !== entry.meta.modified) return false;
         const cached = Buffer.alloc(length);
         const file = await fs.open(path.join(this.completed.root, resource.resumeKey, `${block[0]}-${block[1]}`), 'r');
         try { if ((await file.read(cached, 0, length, start - block[0])).bytesRead !== length) return false; }
@@ -255,7 +259,19 @@ export class MediaCache {
     const entry = this.completed.entries.get(resource.resumeKey);
     if (!entry || owner.closed || !owner.enabled || resource.meta || entry.bytes > owner.maxBytes
       || !this.retentionHours || Date.now() - entry.saved >= this.retentionHours * 3600000) return;
-    if (!await this.matchesSavedFile(resource, entry)) return;
+    let matches;
+    try { matches = await this.matchesSavedFile(resource, entry); }
+    catch (error) {
+      // Only a connection failure can use a complete same-address file offline.
+      if (entry.source !== resource.key || error.code !== 'NETWORK_ERROR' || owner.closed) throw error;
+      matches = true;
+    }
+    if (!matches) {
+      await this.serial(async () => {
+        if (this.completed.entries.get(resource.resumeKey) === entry) await this.completed.drop(resource.resumeKey);
+      });
+      return;
+    }
     await this.serial(async () => {
       if (owner.closed || !owner.enabled || revision !== owner.cacheRevision || !this.retentionHours || resource.meta
         || !await this.completed.take(resource, entry)) return;
@@ -280,6 +296,7 @@ export class MediaCache {
   }
   async update(settings) {
     const policy = videoCacheSettings(settings);
+    this.episodeWarmRead?.abort();
     this.stopFilePrefetch();
     this.videoPolicy = policy;
     if (!policy.enabled || !policy.retentionHours) this.clearGeneration++;
@@ -606,6 +623,49 @@ export class MediaCache {
     // than aborting a healthy connection after a fixed total duration.
     result.release();
     return { ...result, controller, signal: combined, releaseBudget };
+  }
+  async readWarmManifest(owner, address, headers, signal, maxBytes) {
+    const target = { owner, address, headers, key: address, scopedCredentials: true };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(this.idleTimeoutMs)]);
+    const upstream = await this.open(target, 'GET', '', '', deadline, { episodeWarm: true });
+    if (!upstream) return null;
+    try {
+      if (!upstream.response.ok) throw new Error('Playlist request failed');
+      const chunks = [];
+      let length = 0;
+      for await (const chunk of upstream.response.body) {
+        length += chunk.length;
+        owner.networkBytes += chunk.length;
+        if (length > maxBytes) throw new Error('Playlist exceeds size limit');
+        chunks.push(chunk);
+      }
+      upstream.signal.throwIfAborted();
+      return { content: Buffer.concat(chunks).toString('utf8'), url: upstream.url, headers: upstream.scopedHeaders };
+    } finally {
+      upstream.controller.abort();
+      await upstream.response.body?.cancel().catch(() => {});
+      upstream.releaseBudget();
+    }
+  }
+  async warmChunkedSegment(resource, upstream, budget, revision) {
+    const chunks = [];
+    let size = 0;
+    for await (const bytes of upstream.response.body || []) {
+      upstream.signal.throwIfAborted();
+      size += bytes.length;
+      resource.owner.networkBytes += bytes.length;
+      if (size > budget) return 0;
+      chunks.push(bytes);
+    }
+    if (!size || !resource.owner.enabled || resource.owner.cacheRevision !== revision) return 0;
+    const headers = new Headers(upstream.response.headers);
+    headers.set('content-length', String(size));
+    if (!this.accept(resource, new Response(null, { headers }))) return 0;
+    const data = Buffer.concat(chunks);
+    for (let start = 0; start < size; start += this.blockBytes) {
+      if (!await this.put(resource, start, data.subarray(start, start + this.blockBytes), revision, { evict: false })) return 0;
+    }
+    return size;
   }
   accept(resource, remote) {
     const meta = description(remote);
@@ -1021,6 +1081,7 @@ export class MediaCache {
   }
   async clearVideos() {
     this.clearGeneration++;
+    this.episodeWarmRead?.abort();
     const owners = [...this.owners.values()].filter(owner => !owner.music && !owner.speculative);
     this.prefetchOwner = null; this.stopFilePrefetch();
     for (const owner of owners) {

@@ -5,7 +5,7 @@ struct JournalHarness: View {
     @State private var selectedDate = JournalCalendarDates.date("2026-11-20")!
     private let today = JournalCalendarDates.date("2026-11-20")!
     var body: some View {
-        ScrollView {
+        LibraryPageScrollView(maximumContentWidth: 860, horizontalInset: 20) {
             VStack(alignment: .leading, spacing: 22) {
                 Text("我的").font(.system(size: 28, weight: .bold))
                 Text("你的私人观影手账").foregroundStyle(.white.opacity(0.55)).font(.subheadline)
@@ -31,7 +31,7 @@ struct JournalHarness: View {
                         }
                     }
                 }
-            }.padding(20).padding(.bottom, 30).frame(maxWidth: 900).frame(maxWidth: .infinity)
+            }.padding(.vertical, 20).padding(.bottom, 30)
         }.libraryBackdrop()
         .navigationBarHidden(true)
         .navigationDestination(for: JournalLibrarySection.self) { section in

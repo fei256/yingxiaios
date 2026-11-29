@@ -302,6 +302,7 @@ struct DiscoverView: View {
                             .padding(.top, heroShown ? 0 : 150)
                             #endif
                             #if os(iOS)
+                            .padding(.top, proxy.size.height * 0.05)
                             .onGeometryChange(for: CGFloat.self) { geometry in
                                 heroShown ? min(heroHeight, -geometry.frame(in: .named("discoverScroll")).minY) : 0
                             } action: { offset in

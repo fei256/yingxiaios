@@ -5,6 +5,18 @@ public enum MobileMediaServices {
     public static let videoCacheChanged = Notification.Name("yingxia.video-cache.changed")
     public static let retentionKey = "local.videoCache.retentionHours"
     public static let defaultRetentionHours = 12
+    public struct VideoCachePolicy: Equatable, Sendable {
+        public let enabled: Bool
+        public let sizeGB: Int
+        public let retentionHours: Int
+
+        public init(defaults: UserDefaults = .standard) {
+            enabled = defaults.object(forKey: "local.videoCache.enabled") as? Bool ?? true
+            sizeGB = max(1, min(4, defaults.integer(forKey: "local.videoCache.sizeGB")))
+            let hours = defaults.object(forKey: MobileMediaServices.retentionKey) as? Int ?? MobileMediaServices.defaultRetentionHours
+            retentionHours = [0, 12, 24, 72, 168].contains(hours) ? hours : MobileMediaServices.defaultRetentionHours
+        }
+    }
     public struct VideoCacheSummary: Sendable {
         public let bytes: Int
         public let hits: Int
@@ -35,7 +47,8 @@ public enum MobileMediaServices {
     /// Native inputs retain their exact source URLs and independent headers.
     /// Optional byte-cache transports are mapped below the demuxer, not MPD.
     public static func preparePlayable(_ channel: Channel, cacheEnabled: Bool, sizeGB: Int, adClean: Bool, isLive: Bool,
-                                       quality: Int? = nil) async throws -> PreparedPlaybackMedia {
+                                       quality: Int? = nil, retentionHours: Int = VideoCachePolicy().retentionHours,
+                                       cachePolicyTime: Double = ProcessInfo.processInfo.systemUptime) async throws -> PreparedPlaybackMedia {
         var url = channel.url, headers = channel.headers
         var descriptor = channel.playback ?? PlaybackDescriptor(format: url.pathExtension)
         if let files = DashStreams.files(for: url), let video = files.video.first {
@@ -70,7 +83,8 @@ public enum MobileMediaServices {
             "headers": .object(headers.mapValues(JSONValue.string)), "format": .string(hls ? "m3u8" : dash ? "mpd" : descriptor.format),
             "enabled": .bool(cacheEnabled && !isLive), "sizeGB": .number(Double(max(1, min(4, sizeGB)))),
             "isLive": .bool(isLive), "adClean": .bool(adClean), "nativeTracks": .bool(true)]
-        params["retentionHours"] = .number(Double(UserDefaults.standard.object(forKey: retentionKey) as? Int ?? defaultRetentionHours))
+        params["retentionHours"] = .number(Double(retentionHours))
+        params["cachePolicyTime"] = .number(cachePolicyTime)
         if let context = channel.historyContext { params["episodeIdentity"] = .string(context.historyIdentity) }
         if let quality { params["quality"] = .number(Double(quality)) }
         if let audio = descriptor.audioURL {
@@ -106,11 +120,12 @@ public enum MobileMediaServices {
         _ = try? await call("playback.release", ["id": .string(ownerID)])
     }
     public static func configureVideoCache(enabled: Bool, sizeGB: Int,
-                                          retentionHours: Int = MobileMediaServices.defaultRetentionHours) async throws {
-        try await configure(["videoCache": .object(["enabled": .bool(enabled),
+                                          retentionHours: Int = MobileMediaServices.defaultRetentionHours,
+                                          observedAt: Double = ProcessInfo.processInfo.systemUptime) async throws {
+        try await configure(["cachePolicyTime": .number(observedAt), "videoCache": .object(["enabled": .bool(enabled),
             "sizeGB": .number(Double(max(1, min(4, sizeGB)))), "retentionHours": .number(Double(retentionHours))])])
         await MainActor.run {
-            NotificationCenter.default.post(name: videoCacheChanged, object: nil, userInfo: ["enabled": enabled])
+            NotificationCenter.default.post(name: videoCacheChanged, object: nil, userInfo: ["enabled": VideoCachePolicy().enabled])
         }
     }
     public static func videoCacheSummary() async throws -> VideoCacheSummary {
@@ -145,10 +160,13 @@ public enum MobileMediaServices {
             nativeFallback: fallback, cachedMediaBytes: count("cachedMediaBytes"), mediaBytes: total > 0 ? total : nil,
             cachedRanges: ranges, complete: complete, cacheEnabled: enabled)
     }
+    public enum PrefetchOutcome: Equatable, Sendable { case ready, deferred, unavailable }
     /// Cancelling this call stops speculative I/O while completed cache blocks remain reusable.
-    public static func prefetchPlayback(_ ownerID: String, maxBytes: Int = 15 * 1024 * 1024) async throws -> Bool {
+    public static func prefetchPlayback(_ ownerID: String, maxBytes: Int = 15 * 1024 * 1024) async throws -> PrefetchOutcome {
         let result = try await call("playback.prefetch", ["id": .string(ownerID), "maxBytes": .number(Double(maxBytes))])
-        return result.object?["deferred"] != .bool(true)
+        if result.object?["deferred"] == .bool(true) { return .deferred }
+        if case .number(let bytes) = result.object?["bytes"], bytes > 0 { return .ready }
+        return .unavailable
     }
     public static func call(_ method: String, _ params: [String: JSONValue] = [:]) async throws -> JSONValue {
         #if os(iOS) || os(tvOS)

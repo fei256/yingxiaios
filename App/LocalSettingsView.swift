@@ -11,7 +11,7 @@ struct LocalSettingsView: View {
     @AppStorage("local.hlsAdClean") private var adClean = true
     var body: some View {
         WithPerceptionTracking {
-            ScrollView {
+            LibraryPageScrollView(maximumContentWidth: LocalSettingsAppearance.maximumWidth, horizontalInset: 18) {
                 VStack(alignment: .leading, spacing: LocalSettingsAppearance.groupSpacing) {
                     LocalSettingsMenuSection(title: "内容来源与首页") {
                         LocalSettingsMenuRow(symbol: "list.bullet.rectangle", title: "订阅", detail: "\(store.managedSubscriptions(in: .subscription).count) 个订阅") { LocalSourceSettingsView(kind: .subscription) }
@@ -39,8 +39,7 @@ struct LocalSettingsView: View {
                         LocalSettingsMenuRow(symbol: "info.circle", title: "关于", detail: "版本与开源许可", last: true) { LocalAboutView() }
                     }
                 }
-                .frame(maxWidth: LocalSettingsAppearance.maximumWidth)
-                .padding(18).frame(maxWidth: .infinity)
+                .padding(.vertical, 18)
             }
             .localSettingsCanvas().navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)

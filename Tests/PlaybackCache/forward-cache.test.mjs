@@ -16,6 +16,7 @@ async function resumeFixture(t, etag) {
   const source = { media: Buffer.alloc(13 * blockBytes, 71), etag, requests: [] };
   let service;
   const server = createServer((request, response) => {
+    if (source.respond?.(request, response)) return;
     if (!request.url.startsWith('/origin.mp4')) {
       void service.handle(request, response).catch(() => response.destroy()); return;
     }
@@ -69,7 +70,8 @@ test('completed movie survives leaving playback and restarting the media host; r
   const next = await app.prepare('next'); assert.notEqual(next.cacheUrl, first.cacheUrl);
   assert.equal((await fetch(next.cacheUrl, { method: 'HEAD' })).status, 200);
   await app.read(next, 6500);
-  assert.equal(app.source.requests.length, before);
+  assert.equal(app.source.requests.length, before + 1);
+  assert.ok(app.source.requests.at(-1).end - app.source.requests.at(-1).start < 1024);
   assert.ok((await app.call('playback.cache.stats', { id: 'next' })).hits >= app.source.media.length - 6500);
 });
 
@@ -86,6 +88,137 @@ test('fresh playback URLs validate saved bytes and changed content falls back to
     await app.read(await app.prepare('changed', { url: app.base + '/origin.mp4?sig=3' }));
     assert.ok(app.source.requests.some(({ start, end }) => start === 0 && end === app.source.media.length - 1));
   }
+});
+
+test('a stable drive URL replaced in place never restores the old movie online', async t => {
+  for (const etag of ['"v1"', undefined]) {
+    const app = await resumeFixture(t, etag);
+    await app.read(await app.prepare('original')); await app.release('original');
+    app.source.media[3 * blockBytes] ^= 255; // Outside the head/middle/tail sample windows.
+    if (etag) app.source.etag = '"v2"';
+    await app.read(await app.prepare('replaced'));
+  }
+});
+
+test('restored playback policy replaces the old service policy for existing and new video sessions', async t => {
+  const app = await resumeFixture(t);
+  await app.prepare('before');
+  await app.call('settings.set', { videoCache: { enabled: false, sizeGB: 1, retentionHours: 0 } });
+  await app.prepare('after', { sizeGB: 2, retentionHours: 72 });
+  for (const id of ['before', 'after']) {
+    const stats = await app.call('playback.cache.stats', { id });
+    assert.equal(stats.cacheEnabled, true);
+    assert.equal(stats.maxBytes, 2 * 1024 ** 3);
+  }
+  assert.equal(app.cache.retentionHours, 72);
+  await app.call('settings.set', { cachePolicyTime: 20, videoCache: { enabled: false, sizeGB: 2, retentionHours: 0 } });
+  const late = await app.prepare('late', { cachePolicyTime: 10 });
+  assert.equal(late.ownerID, undefined);
+  assert.equal((await app.call('playback.cache.stats', { id: 'after' })).cacheEnabled, false);
+});
+
+test('an unreachable unchanged drive URL can still resume a complete file, but an HTTP denial cannot', async t => {
+  const app = await resumeFixture(t, '"v1"');
+  await app.read(await app.prepare('initial')); await app.release('initial');
+  app.source.respond = (req, res) => {
+    if (!req.url.startsWith('/origin.mp4')) return false;
+    res.destroy(); return true;
+  };
+  await app.read(await app.prepare('offline'), 2048);
+  await app.release('offline');
+  app.source.respond = (req, res) => {
+    if (!req.url.startsWith('/origin.mp4')) return false;
+    res.writeHead(403).end(); return true;
+  };
+  const denied = await app.prepare('denied');
+  assert.equal((await fetch(denied.cacheUrl)).status, 403);
+});
+
+async function drivePlaylistFixture(t) {
+  const app = await resumeFixture(t);
+  const requests = [];
+  const media = Buffer.alloc(4096, 19);
+  const playlists = {
+    '/master.m3u8': '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nmovie.m3u8\n',
+    '/movie.m3u8': '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\npart.ts\n#EXT-X-ENDLIST\n',
+    '/movie.mpd': '<MPD><Period><AdaptationSet mimeType="video/mp4"><SegmentTemplate startNumber="7" media="part-$Number%03d$-$RepresentationID$.m4s"/><Representation id="v"/></AdaptationSet></Period></MPD>',
+  };
+  app.source.respond = (req, res) => {
+    const address = req.url;
+    if (!Object.hasOwn(playlists, address) && !['/part.ts', '/part-007-v.m4s'].includes(address)) return false;
+    requests.push(address);
+    if (req.headers.cookie !== 'account=fixture') { res.writeHead(403).end(); return true; }
+    const playlist = playlists[address];
+    if (playlist) res.writeHead(200, { 'Content-Type': address.endsWith('.mpd') ? 'application/dash+xml' : 'application/vnd.apple.mpegurl' }).end(playlist);
+    else {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream',
+        ...(app.source.chunked ? { 'Transfer-Encoding': 'chunked' } : { 'Content-Length': media.length }) });
+      res.end(media);
+    }
+    return true;
+  };
+  const prepare = (id, file, enabled = true) => app.prepare(id, { url: app.base + file, format: file.split('.').at(-1),
+    headers: { Cookie: 'account=fixture' }, enabled, adClean: true });
+  const hlsSegment = async url => (await (await fetch(url)).text()).split('\n').find(line => line.startsWith('http'));
+  return { ...app, media, requests, prepare, hlsSegment, playlists };
+}
+
+test('an already open ad-clean HLS playlist starts caching its existing segment route on enable', async t => {
+  const app = await drivePlaylistFixture(t);
+  const player = await app.prepare('playing', '/movie.m3u8', false);
+  const segment = await app.hlsSegment(player.url);
+  async function read() { assert.deepEqual(Buffer.from(await (await fetch(segment)).arrayBuffer()), app.media); }
+  const stats = () => app.call('playback.cache.stats', { id: player.ownerID });
+  await read(); assert.equal((await stats()).bytes, 0);
+  await app.call('settings.set', { videoCache: { enabled: true, sizeGB: 2, retentionHours: 12 } });
+  await read(); await app.cache.tail;
+  const before = app.requests.length;
+  await read(); assert.equal(app.requests.length, before);
+  assert.ok((await stats()).hits >= app.media.length);
+  await app.call('settings.set', { videoCache: { enabled: false, sizeGB: 2 } });
+  await read(); assert.equal((await stats()).bytes, 0);
+});
+
+test('next-episode warm stores playable HLS and DASH bytes for the actual playback route', async t => {
+  for (const file of ['/master.m3u8', '/movie.mpd']) {
+    const app = await drivePlaylistFixture(t);
+    app.source.chunked = file.endsWith('.m3u8');
+    const player = await app.prepare('upcoming', file);
+    const warm = await app.call('playback.prefetch', { id: player.ownerID });
+    assert.equal(warm.bytes, app.media.length);
+    let segment;
+    if (file.endsWith('.mpd')) {
+      const mpd = await (await fetch(player.cacheUrl)).text();
+      segment = mpd.match(/media="([^"]+)"/)[1].replace('$Number%03d$', '007').replace('$RepresentationID$', 'v');
+    } else {
+      segment = await app.hlsSegment(await app.hlsSegment(player.url));
+    }
+    const before = app.requests.length;
+    assert.deepEqual(Buffer.from(await (await fetch(segment)).arrayBuffer()), app.media);
+    assert.deepEqual(app.requests.slice(before), [], file);
+    assert.ok((await app.call('playback.cache.stats', { id: player.ownerID })).hits >= app.media.length);
+  }
+});
+
+test('a live HLS playlist does not acquire media for a future episode', async t => {
+  const app = await drivePlaylistFixture(t);
+  app.playlists['/movie.m3u8'] = app.playlists['/movie.m3u8'].replace('#EXT-X-ENDLIST', '');
+  const player = await app.prepare('upcoming', '/movie.m3u8');
+  assert.equal((await app.call('playback.prefetch', { id: player.ownerID })).bytes, 0);
+  assert.deepEqual(app.requests, ['/movie.m3u8']);
+});
+
+test('a drive playlist behind an extensionless dispatch URL warms media instead of caching manifest bytes as a file', async t => {
+  const app = await drivePlaylistFixture(t);
+  app.playlists['/stream'] = app.playlists['/movie.m3u8'];
+  const player = await app.prepare('dispatch', '/stream');
+  assert.equal((await app.call('playback.prefetch', { id: player.ownerID })).deferred, true);
+  const warm = await app.call('playback.prefetch', { id: player.ownerID });
+  assert.equal(warm.bytes, app.media.length);
+  const segment = await app.hlsSegment(player.cacheUrl);
+  const before = app.requests.length;
+  assert.deepEqual(Buffer.from(await (await fetch(segment)).arrayBuffer()), app.media);
+  assert.equal(app.requests.length, before);
 });
 
 test('expiry, manual clearing, cache-off and release-only retention discard completed movies', async t => {

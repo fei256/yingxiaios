@@ -12,7 +12,7 @@ import { fetchBuffer } from './parity/lib/http.mjs';
 import { AISubtitleService } from './parity/lib/ai-subtitles.mjs';
 import { OnlineSubtitles } from './parity/lib/online-subtitles.mjs';
 import { HlsProxy } from './parity/lib/hls-proxy.mjs';
-import { MediaCache } from './parity/lib/media-cache.mjs';
+import { MediaCache, sniffManifest } from './parity/lib/media-cache.mjs';
 import { DashCache } from './parity/lib/dash-cache.mjs';
 import { panSearchDefaults, normalizePanOptions } from './parity/lib/pan-search-options.mjs';
 import { normalizeMobilePlayback } from './mobile-playback.mjs';
@@ -31,6 +31,7 @@ export class MobileServices {
   constructor(directory, baseURL) {
     this.directory = directory;
     this.configuration = structuredClone(defaults); this.revision = 0; this.aiRevision = 0;
+    this.videoPolicyTime = -Infinity;
     this.settings = { private: async () => this.settingsSnapshot() };
     this.session = null; this.events = []; this.document = null; this.danmakuRevision = 0; this.operations = new Map();
     this.home = new HomeLibrary(null, this.settings);
@@ -44,17 +45,7 @@ export class MobileServices {
     this.cache = new MediaCache({ dataDirectory: directory, baseUrl: baseURL });
     this.dashCache = new DashCache({ baseURL, cache: this.cache });
     this.cache.handleManifest = async (resource, request, response, upstream, preview = false) => {
-      if (!resource.manifestURL) {
-        const address = upstream.url, headers = upstream.scopedHeaders || upstream.headers || resource.headers;
-        if (/dash\+xml/i.test(upstream.response.headers.get('content-type') || '')) {
-          resource.manifestURL = this.dashCache.prepare(resource.owner.id, address, headers, resource.owner);
-          resource.manifestKind = 'dash';
-        } else {
-          const prepared = this.hls.prepare({ id: resource.owner.id, qualities: [{ url: address, headers, format: 'm3u8' }] },
-            { enabled: resource.adClean === true, forceProxy: true, mediaCache: this.cache, cacheOwner: resource.owner });
-          resource.manifestURL = prepared.qualities[0].url; resource.manifestKind = 'hls';
-        }
-      }
+      if (!resource.manifestURL) this.prepareManifest(resource, upstream);
       const address = new URL(resource.manifestURL);
       if (preview) address.searchParams.set('cacheOnly','1');
       if (resource.manifestKind === 'hls') await this.hls.handle(request, response, address, upstream);
@@ -72,6 +63,27 @@ export class MobileServices {
 
   settingsSnapshot() {
     return { ...this.configuration, revision: this.revision, aiRevision: this.aiRevision };
+  }
+  async applyVideoPolicy(policy, observedAt) {
+    // A slow source probe can deliver an older preference snapshot after a settings restore.
+    if (Number.isFinite(observedAt)) {
+      if (observedAt < this.videoPolicyTime) return;
+      this.videoPolicyTime = observedAt;
+    }
+    if (!isDeepStrictEqual(this.cache.videoPolicy, policy)) await this.cache.update(policy);
+  }
+  prepareManifest(resource, upstream) {
+    const address = upstream.url, headers = upstream.scopedHeaders || upstream.headers || resource.headers;
+    if (/dash\+xml/i.test(upstream.response.headers.get('content-type') || '')) {
+      resource.manifestURL = this.dashCache.prepare(resource.owner.id, address, headers, resource.owner);
+      resource.manifestKind = 'dash';
+    } else {
+      const prepared = this.hls.prepare({ id: resource.owner.id, qualities: [{ url: address, headers, format: 'm3u8' }] },
+        { enabled: resource.adClean === true, forceProxy: true, mediaCache: this.cache, cacheOwner: resource.owner });
+      resource.manifestURL = prepared.qualities[0].url;
+      resource.manifestKind = 'hls';
+      resource.owner.openingMedia = signal => this.hls.openingMedia(resource.manifestURL, signal);
+    }
   }
   assertSession(params) {
     if (!this.session || params.sessionId !== this.session.id) throw new Error('播放媒体已改变');
@@ -105,12 +117,18 @@ export class MobileServices {
         const hls = format === 'm3u8' || /\.m3u8(?:[?#]|$)/i.test(url);
         const policy = { enabled: params.enabled === true, sizeGB: Math.max(1, Math.min(4, Number(params.sizeGB) || 1)),
           retentionHours: params.retentionHours };
+        if (!params.isLive && params.nativeTracks && params.retentionHours !== undefined) {
+          await this.applyVideoPolicy(policy, params.cachePolicyTime);
+          params = { ...params, enabled: this.cache.videoPolicy.enabled };
+        }
+        signal?.throwIfAborted();
         if (audio && (hls || format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url))) throw new Error('当前播放清单另带分离音轨，暂不支持此组合，请选择完整音视频线路');
         if (hls && (params.adClean === true || params.enabled === true && params.isLive !== true)) {
-          const owner = params.enabled === true && params.isLive !== true ? this.cache.createSession(id, policy) : null;
+          const owner = params.isLive !== true ? this.cache.createSession(id, policy) : null;
           const prepared = this.hls.prepare({ id, isLive: params.isLive === true,
             qualities: [{ url, headers: params.headers || {}, format: 'm3u8' }] },
             { enabled: params.adClean === true, forceProxy: !!owner, mediaCache: this.cache, cacheOwner: owner }).qualities[0];
+          if (owner) owner.openingMedia = signal => this.hls.openingMedia(prepared.url, signal);
           return { ...prepared, ownerID: id };
         }
         if ((format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url)) && params.enabled === true && params.isLive !== true) {
@@ -205,50 +223,69 @@ export class MobileServices {
         const owner = this.cache.owners.get(params.id);
         if (!owner || owner.closed || !owner.enabled) return { bytes: 0 };
         const combined = signal ? AbortSignal.any([signal, owner.controller.signal]) : owner.controller.signal;
-        const resources = [...owner.resources.values()];
         await this.cache.ready;
+        const revision = owner.cacheRevision;
+        const targets = owner.openingMedia ? await owner.openingMedia(combined)
+          : [...owner.resources.values()].map(resource => ({ resource }));
+        if (!targets || revision !== owner.cacheRevision) return { bytes: 0, deferred: true };
         const maximum = Math.max(1024, Math.min(15 * 1024 ** 2, Number(params.maxBytes) || 15 * 1024 ** 2));
         let received = 0;
         // Source proxies may already fan out each Range request. Warm tracks
         // sequentially, using the same per-resource request budget as playback.
-        for (let index = 0; index < resources.length; index++) {
+        for (let index = 0; index < targets.length; index++) {
           combined.throwIfAborted();
-          const resource = resources[index];
+          const { resource, start: offset = 0, length = maximum } = targets[index];
+          if (!owner.enabled || owner.cacheRevision !== revision) return { bytes: 0, deferred: true };
+          if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length <= 0
+            || !Number.isSafeInteger(offset + length)) continue;
           const saved = this.cache.completed.entries.get(resource.resumeKey);
           if (saved && Date.now() - saved.saved < this.cache.retentionHours * 3600000) continue;
-          const budget = index === 0 ? maximum - (resources.length > 1 ? Math.min(512 * 1024, Math.floor(maximum / 8)) : 0) : Math.min(maximum - received,512 * 1024);
+          const budget = index === 0 ? maximum - (targets.length > 1 ? Math.min(512 * 1024, Math.floor(maximum / 8)) : 0) : Math.min(maximum - received, 512 * 1024);
           if (budget <= 0) break;
-          const limit = resource.meta?.total ? Math.min(budget,resource.meta.total) : budget;
-          if (this.cache.covers(resource,0,limit-1)) { received += limit; continue; }
+          const limit = Math.min(offset + Math.min(length, budget), resource.meta?.total ?? Infinity);
+          if (offset >= limit) continue;
+          if (this.cache.covers(resource, offset, limit - 1)) { received += limit - offset; continue; }
           let upstream;
           try {
-            let start = 0;
+            let start = offset;
             for (const block of this.cache.storedRanges(resource, limit)) {
               if (block.start > start) break;
               start = Math.max(start, block.end);
             }
             // A previously interrupted prefix belongs to another HTTP response.
-            if (start > 0 && !resource.meta?.validator) continue;
-            upstream = await this.cache.open(resource, 'GET', `bytes=${start}-${limit-1}`,
-              resource.meta?.validator || '', combined, { episodeWarm: true });
+            if (start > offset && !resource.meta?.validator) continue;
+            const readSignal = owner.openingMedia ? AbortSignal.any([combined, AbortSignal.timeout(this.cache.idleTimeoutMs)]) : combined;
+            upstream = await this.cache.open(resource, 'GET', `bytes=${start}-${limit - 1}`,
+              resource.meta?.validator || '', readSignal, { episodeWarm: true });
             if (!upstream) return { bytes: received, deferred: true };
-            const meta = this.cache.accept(resource, upstream.response);
-            if (upstream.response.status !== 206 || !meta || meta.start !== start) continue;
-            received += start;
-            for await (const data of this.cache.body(resource, upstream, meta, upstream.signal, limit - start)) received += data.length;
-            if (meta.validator && meta.end + 1 < Math.min(limit, meta.total)) {
-              await this.cache.tail;
+            if (resource.sniffManifest && start === 0 && await sniffManifest(upstream, upstream.signal, this.cache.idleTimeoutMs)) {
+              if (!resource.manifestURL) this.prepareManifest(resource, upstream);
               return { bytes: received, deferred: true };
             }
+            if (upstream.response.status !== 206 && !(owner.openingMedia && upstream.response.status === 200 && start === 0)) continue;
+            if (owner.openingMedia && upstream.response.status === 200 && !upstream.response.headers.has('content-length')
+              && !upstream.response.headers.has('content-range') && [null, 'identity'].includes(upstream.response.headers.get('content-encoding'))) {
+              received += await this.cache.warmChunkedSegment(resource, upstream, limit - start, revision);
+              continue;
+            }
+            const meta = this.cache.accept(resource, upstream.response);
+            if (!meta || meta.start !== start) continue;
+            const end = Math.min(limit, meta.end + 1);
+            for await (const _ of this.cache.body(resource, upstream, meta, upstream.signal, end - start, { writeThrough: true })) { /* Persist the prefix. */ }
+            if (!this.cache.covers(resource, offset, end - 1)) return { bytes: received };
+            received += end - offset;
+            if (meta.validator && end < Math.min(limit, meta.total)) return { bytes: received, deferred: true };
           } finally {
-            upstream?.controller.abort();await upstream?.response.body?.cancel().catch(()=>{});upstream?.releaseBudget?.();
+            upstream?.controller.abort();
+            await upstream?.response.body?.cancel().catch(() => {});
+            upstream?.releaseBudget?.();
           }
         }
         await this.cache.tail;
-        return { bytes:received };
+        return { bytes: received };
       }
       case 'settings.set': {
-        if (params.videoCache) await this.cache.update(params.videoCache);
+        if (params.videoCache) await this.applyVideoPolicy(params.videoCache, params.cachePolicyTime);
         if (params.tmdb) {
           const config = { ...defaults.tmdb, ...this.configuration.tmdb, ...params.tmdb };
           const url = new URL(config.panApiBase);

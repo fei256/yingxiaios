@@ -75,7 +75,64 @@ export class DashCache {
     const token = randomBytes(24).toString('hex');
     const context = { id, token, address, headers: normalizeHeaders(headers), owner, routes: new Map(), routeKeys: new Map(), snapshot: null, fallback: false };
     this.contexts.set(token, context);
+    owner.openingMedia = signal => this.openingMedia(context, signal);
     return `${this.baseURL()}/dash-cache/${token}/index.mpd`;
+  }
+  async openingMedia(context, signal) {
+    if (context.fallback) return [];
+    const page = await this.cache.readWarmManifest(context.owner, context.address, context.headers, signal, this.maxPlaylistBytes);
+    if (!page) return null;
+    let root;
+    try { root = parseXML(page.content); } catch { return []; }
+    const period = root.children.find(node => node.localName === 'Period');
+    const groups = period?.children.filter(node => node.localName === 'AdaptationSet') || [];
+    const group = groups.find(node => /video/.test(node.attributes.get('contentType')?.value || node.attributes.get('mimeType')?.value))
+      || groups.find(node => node.children.some(child => child.localName === 'Representation'));
+    const representation = group?.children.find(node => node.localName === 'Representation');
+    if (!representation) return [];
+    let base = page.url, descriptors = [];
+    for (const node of [root, period, group, representation]) {
+      const bases = node.children.filter(child => child.localName === 'BaseURL');
+      if (bases.length > 1) return [];
+      if (bases.length) base = resolveTemplate(xmlValue(page.content.slice(bases[0].openEnd, bases[0].closeStart).trim()), base);
+      const local = node.children.find(child => ['SegmentList', 'SegmentTemplate', 'SegmentBase'].includes(child.localName));
+      if (local) descriptors = [local, ...descriptors.filter(parent => parent.localName === local.localName)];
+    }
+    let address = base, start = 0, length;
+    const type = descriptors[0]?.localName;
+    if (type === 'SegmentList') {
+      const first = descriptors.flatMap(node => node.children).find(node => node.localName === 'SegmentURL');
+      if (!first) return [];
+      address = resolveTemplate(first.attributes.get('media')?.value || '', base);
+      const range = first.attributes.get('mediaRange')?.value;
+      if (range) {
+        const match = /^(\d+)-(\d+)$/.exec(range);
+        if (!match) return [];
+        start = Number(match[1]); length = Number(match[2]) - start + 1;
+      }
+    } else if (type === 'SegmentTemplate') {
+      const field = name => descriptors.find(node => node.attributes.has(name))?.attributes.get(name).value;
+      if (!field('media')) return [];
+      const timeline = descriptors.flatMap(node => node.children).find(node => node.localName === 'SegmentTimeline');
+      const slots = { RepresentationID: representation.attributes.get('id')?.value, Bandwidth: representation.attributes.get('bandwidth')?.value,
+        Number: field('startNumber') || '1', Time: timeline?.children[0]?.attributes.get('t')?.value || '0' };
+      const template = field('media');
+      const pattern = /\$\$|\$(RepresentationID|Number|Bandwidth|Time)(?:%0(\d+)d)?\$/g;
+      if (template.replace(pattern, '').includes('$')) return [];
+      let valid = true;
+      const media = template.replace(pattern, (token, key, width) => {
+        if (token === '$$') return '$';
+        if (slots[key] == null || Number(width || 0) > 20) { valid = false; return ''; }
+        return slots[key].padStart(Number(width || 0), '0');
+      });
+      if (!valid) return [];
+      address = new URL(media, base).href;
+    } else if (base === page.url || new URL(base).pathname.endsWith('/')) return [];
+    const target = new URL(address);
+    if (!httpURL(address) || target.username || target.password) return [];
+    const resource = this.cache.resource(context.owner, address, scopedMediaHeaders(page.headers, page.url, address));
+    resource.scopedCredentials = true;
+    return [{ resource, start, length }];
   }
   register(context, address, mode = 'fixed') {
     if (!httpURL(address)) throw new Error('Non-HTTP MPD dependency');
@@ -184,7 +241,9 @@ export class DashCache {
     context.loading = (async () => {
       let remote;
       try {
-        remote = await fetchScopedMedia(context.address, { headers: context.headers, signal,
+        const headers = new Headers(context.headers);
+        headers.set('accept-encoding', 'identity'); headers.delete('range'); headers.delete('if-range');
+        remote = await fetchScopedMedia(context.address, { headers, signal,
           timeoutMs: 15000, method: 'GET', allowInsecureRedirect: true });
         const chunks = []; let size = 0;
         if (!remote.response.ok) throw new Error('MPD fetch rejected');

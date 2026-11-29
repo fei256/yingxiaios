@@ -1,5 +1,23 @@
 import SwiftUI
 
+#if os(iOS)
+struct LibraryPageScrollView<Content: View>: View {
+    let maximumContentWidth: CGFloat
+    let horizontalInset: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        GeometryReader { viewport in
+            let availableWidth = max(0, viewport.size.width - 2 * horizontalInset)
+            let contentWidth = min(maximumContentWidth, availableWidth) * 0.9
+            ScrollView {
+                content.frame(width: contentWidth).frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+#endif
+
 /// The library and searches share the reference's quiet blue and teal palette.
 struct LibraryAtmosphere: View {
     var body: some View {
