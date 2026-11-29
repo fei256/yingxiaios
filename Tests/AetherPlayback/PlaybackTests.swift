@@ -58,6 +58,35 @@ final class AetherPlaybackTests: XCTestCase {
         XCTAssertNil(player.failure)
     }
 
+    @MainActor
+    func testASSHeaderEventsAndDeferredFontOnSoftwareRoute() async throws {
+        // The first cue lives in CodecPrivate only. A separate packet at 12 s keeps the track present.
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "header-events", withExtension: "mkv"))
+        let player = try AetherPlayback.make()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { player.stop(); window.isHidden = true }
+        host.view.addSubview(player.view)
+        player.view.frame = host.view.bounds
+        try await player.load(url: url, headers: [:], live: false, hls: false, audioOnly: false,
+                              startPosition: nil, audio: nil, software: true)
+        let track = try XCTUnwrap(player.subtitleTracks.first { $0.codec.lowercased() == "ass" })
+        player.selectSubtitle(track.id, secondary: false)
+        player.play(rate: 1)
+        try await until("The software player did not publish the styled header-only ASS cue") {
+            await player.sampleFirstOutput()
+            let captions = player.subtitles(secondary: false, delay: 0)
+            return player.hasPicture && captions.header?.contains("YingxiaFixture") == true
+                && captions.events.contains { $0.raw.contains("{\\i1}HEADER ONLY") && abs($0.start - 0.1) < 0.08 }
+        }
+        player.pause()
+        try await until("Attached font never became available after playback started", timeout: 55) {
+            UIFont(name: "YingxiaFixture-Regular", size: 16) != nil
+        }
+    }
+
     func testPackagedFilterRegistry() throws {
         let folder = try XCTUnwrap(Bundle.main.privateFrameworksURL)
         let runtime = folder.appendingPathComponent("AetherLibavfilter.framework/AetherLibavfilter")

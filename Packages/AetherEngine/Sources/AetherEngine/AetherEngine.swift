@@ -1654,6 +1654,11 @@ public final class AetherEngine: ObservableObject {
     /// False for forward-only custom sources; reload features (audio switch, background reload) no-op for them.
     /// Random access supported by the source probed for the current load. Native HLS negotiates seeking through its AVPlayerItem.
     public private(set) var probedSourceIsSeekable: Bool?
+    /// AVFoundation owns rendition selection for a playlist opened without a source probe.
+    public var directPlaylistItem: AVPlayerItem? {
+        guard loadedOptions.nativeRemoteHLS else { return nil }
+        return playbackBackend == .audio ? audioAVPlayerHost?.avPlayer.currentItem : currentAVPlayerItem
+    }
     private(set) var customSourceIsSeekable = false
 
     /// Seconds the producer subtracted from source PTS so AVPlayer's raw clock sits at
@@ -1921,7 +1926,9 @@ public final class AetherEngine: ObservableObject {
 
     /// MKV font attachments from the probe. Hosts write these to disk for ASS renderer font config (AetherEngine#30).
     /// Not @Published and not in SourceProbe: payloads are 10-30 MB and only playback hosts need them.
-    public private(set) var fontAttachments: [FontAttachment] = []
+    @Published public private(set) var fontAttachments: [FontAttachment] = []
+    private var attachmentRead: Task<Void, Never>?
+    private var attachmentDemuxer: Demuxer?
 
     /// Latched at load; reused by audio-track-switch reload to re-derive activeVideoDecoder without re-probing.
     /// Reset to AV_CODEC_ID_NONE in stopInternal.
@@ -3408,6 +3415,7 @@ public final class AetherEngine: ObservableObject {
         audioSourceStreamIndex: Int32? = nil,
         discTitleID: Int? = nil
     ) async throws -> SourceProbe? {
+        cancelAttachmentRead()
         probedSourceIsSeekable = nil
         var source = source
         var options = options
@@ -3608,8 +3616,23 @@ public final class AetherEngine: ObservableObject {
                 // does; without it a rerouted (or directly requested) VOD bypass always restarted at 0.
                 // Live keeps the no-initial-seek contract every live caller relies on, so its anchor
                 // stays nil even when the host passes one.
-                try await loadRemoteHLS(url: url, options: options,
-                                        startPosition: options.isLive ? nil : startPosition)
+                let anchor = options.isLive ? nil : startPosition
+                if options.audioOnly {
+                    nativeHost?.tearDown()
+                    nativeHost = nil
+                    currentAVPlayer = nil
+                    if !options.suppressDisplayCriteria { displayCriteria.reset() }
+                    try await loadAudioNative(url: url, startPosition: anchor, httpHeaders: options.httpHeaders, generation: gen)
+                    try checkLoadCurrent(gen)
+                    playbackBackend = .audio
+                    activeVideoDecoder = nil
+                    activeAudioDecoder = "AVPlayer"
+                    videoFormat = .sdr
+                    if Self.loadPerformsAutostart(options) { audioAVPlayerHost?.play(); state = .playing }
+                    startMemoryProbe()
+                } else {
+                    try await loadRemoteHLS(url: url, options: options, startPosition: anchor)
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -3660,6 +3683,11 @@ public final class AetherEngine: ObservableObject {
             + (options.panelPresentsDolbyVision ? " (session dv asserted true)" : ""),
             category: .session
         )
+        // Matroska reads attachment payloads while opening its header. A URL which
+        // allows independent ranges can fetch its fonts and cover after startup.
+        let deferAttachments = !isCustomSource && !options.isLive && !options.sequentialOrigin
+            && !options.heldSourceConnection && !OriginRequestBudget.shared.requiresSerialRequests(url)
+            && (url.isFileURL || ["http", "https"].contains(url.scheme?.lowercased() ?? ""))
         let probe = Demuxer()
         // Register so stopInternal can markClosed(): avformat_open_input/find_stream_info can block for the
         // full AVIOReader reconnect budget (device repro: a 500-looping channel kept reconnecting across three
@@ -3685,11 +3713,12 @@ public final class AetherEngine: ObservableObject {
             try await Task.detached(priority: .userInitiated) { [probe, source, options] in
                 // Caller-bounded find_stream_info budget (#68); nil keeps the .playback default. This probe
                 // demuxer is reused as the session demuxer, so the cap lands on the open that actually pays it.
-                let probeProfile = DemuxerOpenProfile.playback.withProbeBudget(
+                var probeProfile = DemuxerOpenProfile.playback.withProbeBudget(
                     probesize: options.probesize, maxAnalyzeDuration: options.maxAnalyzeDuration)
                     .withSequentialOrigin(options.sequentialOrigin,
                                           declaredDuration: options.declaredDurationSeconds)
                     .withHeldSourceConnection(options.heldSourceConnection)
+                probeProfile.skipContainerAttachments = deferAttachments
                 switch source {
                 case .url(let u):
                     // isLive configures the AVIOReader for endless-feed mode; must be set at open time because
@@ -3941,11 +3970,20 @@ public final class AetherEngine: ObservableObject {
         // On probe failure (probedAudioTracks empty) the override can't be validated, so honor it
         // verbatim and let the reopened session re-validate it: an explicit audioSourceStreamIndex
         // still wins (the contract), matching pre-#72 behavior where the raw override was passed through.
-        let selectedAudio = Self.selectAudioIndex(
-            tracks: probedAudioTracks,
+        let compatibleAudio = probedAudioTracks.filter { track in
+            guard let stream = probe.stream(at: Int32(track.id)),
+                  let parameters = stream.pointee.codecpar else { return false }
+            return avcodec_find_decoder(parameters.pointee.codec_id) != nil
+        }
+        let autoTracks = compatibleAudio.isEmpty ? probedAudioTracks : compatibleAudio
+        let requestedAudio = Self.selectAudioIndex(
+            tracks: audioSourceStreamIndex == nil ? autoTracks : probedAudioTracks,
             override: audioSourceStreamIndex,
             preferredLanguages: options.preferredAudioLanguages
         ) ?? (probeOpened ? nil : audioSourceStreamIndex)
+        let usableDefault = probedDefaultAudioIndex < 0 || autoTracks.contains { $0.id == Int(probedDefaultAudioIndex) }
+        let fallbackAudio = usableDefault ? probedDefaultAudioIndex : Int32(autoTracks.first?.id ?? -1)
+        let selectedAudio = requestedAudio ?? (usableDefault ? nil : fallbackAudio)
         let resolvedInitialAudio = selectedAudio ?? probedDefaultAudioIndex
         activeAudioTrackIndex = resolvedInitialAudio >= 0 ? Int(resolvedInitialAudio) : nil
         let snappedRate = FrameRateSnap.snap(detectedRate ?? 0)
@@ -3969,7 +4007,7 @@ public final class AetherEngine: ObservableObject {
             let audioCodecID: AVCodecID = (probeOpened && resolvedInitialAudio >= 0)
                 ? (probe.stream(at: resolvedInitialAudio)?.pointee.codecpar.pointee.codec_id ?? AV_CODEC_ID_NONE)
                 : AV_CODEC_ID_NONE
-            let useNativeAudio = !isCustomSource && Self.avPlayerCanDecodeAudio(audioCodecID)
+            let useNativeAudio = !isCustomSource && audioSourceStreamIndex == nil && selectedAudio == nil && Self.avPlayerCanDecodeAudio(audioCodecID)
             EngineLog.emit("[AetherEngine] audio dispatch: codec=\(audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
             // session; otherwise the old AVPlayer stays alive in currentAVPlayer and the volume setter writes into it.
@@ -4025,6 +4063,7 @@ public final class AetherEngine: ObservableObject {
                 throw error
             }
             startAtmosConfirmation()
+            if deferAttachments { readAttachmentsAfterStartup(url: url) }
             return sourceProbe
         }
 
@@ -4580,7 +4619,52 @@ public final class AetherEngine: ObservableObject {
         applyPreferredSubtitleSelection(startAnchor: startPosition, sourceDuration: sourceProbe?.durationSeconds)
         // #214 follow-up: opt-in JOC confirmation runs behind the session, never in front of the first frame.
         startAtmosConfirmation()
+        if deferAttachments { readAttachmentsAfterStartup(url: url) }
         return sourceProbe
+    }
+
+    private func cancelAttachmentRead() {
+        attachmentRead?.cancel()
+        attachmentRead = nil
+        attachmentDemuxer?.markClosed()
+        attachmentDemuxer = nil
+    }
+
+    private func readAttachmentsAfterStartup(url: URL) {
+        guard sourceContainerFormat?.contains("matroska") == true else { return }
+        let demuxer = Demuxer()
+        attachmentDemuxer = demuxer
+        attachmentRead = Task { [weak self] in
+            let deadline = ProcessInfo.processInfo.systemUptime + 45
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                guard let self, !Task.isCancelled, self.attachmentDemuxer === demuxer else { return }
+                let ready = self.hasFirstFrameReadyForDisplay || (self.videoRoute == .audio && self.isSessionReady)
+                let buffered = self.bufferedPosition - self.currentTime >= 15
+                    || (self.duration > 0 && self.bufferedPosition >= self.duration - 0.5)
+                if ready && (buffered || self.state == .paused) { break }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+            guard let self, !Task.isCancelled, self.attachmentDemuxer === demuxer else { return }
+            let headers = self.loadedOptions.httpHeaders
+            let result = await Task.detached(priority: .utility) { () -> ([FontAttachment], Data?)? in
+                defer { demuxer.close() }
+                do {
+                    var profile = DemuxerOpenProfile.stillExtraction
+                    profile.skipStreamInfo = true
+                    try demuxer.open(url: url, extraHeaders: headers, profile: profile)
+                    return (demuxer.fontAttachmentInfos(), demuxer.mediaMetadata().artworkData)
+                } catch { return nil }
+            }.value
+            guard !Task.isCancelled, self.attachmentDemuxer === demuxer else { return }
+            self.attachmentDemuxer = nil
+            self.attachmentRead = nil
+            guard let (fonts, artwork) = result else { return }
+            self.fontAttachments = fonts
+            if let artwork, let metadata = self.metadata, metadata.artworkData == nil {
+                self.metadata = MediaMetadata(title: metadata.title, artist: metadata.artist,
+                    album: metadata.album, artworkData: artwork)
+            }
+        }
     }
 
     // MARK: - Transport
@@ -5505,6 +5589,7 @@ public final class AetherEngine: ObservableObject {
     }
 
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
+        cancelAttachmentRead()
         nextLoadRequestsInPlaceItemHandover = false
         stopInternal(resetDisplayCriteria: resetDisplayCriteria,
                      finalTeardown: finalTeardown ?? resetDisplayCriteria)

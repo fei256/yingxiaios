@@ -90,7 +90,7 @@ void tvm_close(TVMInput *input);
 
 /// A cancellable packet-copy bridge for broadcast protocols. One demux reader owns read calls.
 typedef struct TVMBroadcast TVMBroadcast;
-TVMBroadcast *tvm_broadcast_create(const char *url, const char *headers);
+TVMBroadcast *tvm_broadcast_create(const char *url, const char *headers, int dash);
 int tvm_broadcast_read(TVMBroadcast *source, uint8_t *dst, int size);
 void tvm_broadcast_cancel(TVMBroadcast *source);
 void tvm_broadcast_free(TVMBroadcast *source);

@@ -16,6 +16,7 @@ struct TVMBroadcast {
     AVPacket *packet;
     int *map;
     unsigned stream_count;
+    int dash;
     uint8_t *bytes;
     size_t capacity, length, position;
     int terminal;
@@ -43,15 +44,22 @@ static int write_bytes(void *context, const uint8_t *data, int length) {
     return length;
 }
 
-TVMBroadcast *tvm_broadcast_create(const char *url, const char *headers) {
+TVMBroadcast *tvm_broadcast_create(const char *url, const char *headers, int dash) {
     static const char *const prefixes[] = {"rtsp://", "rtsps://", "rtmp://", "rtmps://", "udp://", "rtp://"};
     int allowed = 0;
     for (unsigned i = 0; url && i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
         if (!strncasecmp(url, prefixes[i], strlen(prefixes[i]))) allowed = 1;
-    if (!allowed) return NULL;
+    if (dash) {
+        const char *loopback = "http://127.0.0.1:";
+        if (!url || strncmp(url, loopback, strlen(loopback))) return NULL;
+        const char *port = url + strlen(loopback);
+        size_t digits = strspn(port, "0123456789");
+        if (!digits || digits > 5 || strncmp(port + digits, "/dash-cache/", 12)) return NULL;
+    } else if (!allowed) return NULL;
     TVMBroadcast *s = av_mallocz(sizeof(*s));
     if (!s) return NULL;
     atomic_init(&s->cancelled, 0);
+    s->dash = dash;
     s->url = av_strdup(url);
     s->headers = av_strdup(headers ? headers : "");
     s->packet = av_packet_alloc();
@@ -65,14 +73,15 @@ static int open_broadcast(TVMBroadcast *s) {
     if (!s->input) return AVERROR(ENOMEM);
     s->input->interrupt_callback = (AVIOInterruptCB){interrupted, s};
     AVDictionary *options = NULL;
-    av_dict_set(&options, "protocol_whitelist", "tcp,tls,udp,rtp,rtmp,rtmps", 0);
+    av_dict_set(&options, "protocol_whitelist", s->dash ? "http,tcp" : "tcp,tls,udp,rtp,rtmp,rtmps", 0);
     av_dict_set(&options, "rw_timeout", "20000000", 0);
     if (!strncasecmp(s->url, "rtsp", 4)) {
         av_dict_set(&options, "rtsp_transport", "tcp", 0);
         av_dict_set(&options, "timeout", "20000000", 0);
     }
     if (*s->headers) av_dict_set(&options, "headers", s->headers, 0);
-    int ret = avformat_open_input(&s->input, s->url, NULL, &options);
+    const AVInputFormat *format = s->dash ? av_find_input_format("dash") : NULL;
+    int ret = s->dash && !format ? AVERROR_DEMUXER_NOT_FOUND : avformat_open_input(&s->input, s->url, format, &options);
     av_dict_free(&options);
     if (ret < 0) return ret;
     ret = avformat_find_stream_info(s->input, NULL);

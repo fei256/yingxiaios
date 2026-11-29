@@ -44,6 +44,7 @@ struct DemuxerOpenProfile: Sendable {
     /// flat ~5 s startup stall on a slow remote source. The side reader runs a bounded find_stream_info
     /// on demand only if its target subtitle stream's codec is genuinely unresolved at open.
     var skipStreamInfo: Bool
+    var skipContainerAttachments = false
 
     /// Bound the open-time data connection to a finite byte range (`bytes=0-N`) instead of the
     /// open-ended `bytes=0-` streaming request (#93 residual). Only the wedge-restart reopen sets
@@ -447,7 +448,7 @@ public final class Demuxer: @unchecked Sendable {
 
         let urlString = url.isFileURL ? url.path : url.absoluteString
         var opts: OpaquePointer? = nil
-        Self.applyDemuxerOptions(&opts)
+        Self.applyDemuxerOptions(&opts, skipAttachments: openProfile.skipContainerAttachments)
         let ret = avformat_open_input(&ctx, urlString, nil, &opts)
         av_dict_free(&opts)
         guard ret == 0, let openedCtx = ctx else {
@@ -599,7 +600,7 @@ public final class Demuxer: @unchecked Sendable {
         var ctxPtr: UnsafeMutablePointer<AVFormatContext>? = ctx
         var opts: OpaquePointer? = nil
         Self.applyDemuxerOptions(&opts, isLive: isLive,
-                                 skipDurationEstimate: openProfile.avioSequentialOnly)
+                                 skipDurationEstimate: openProfile.avioSequentialOnly, skipAttachments: openProfile.skipContainerAttachments)
         let ret = avformat_open_input(&ctxPtr, nil, inputFormat, &opts)
         av_dict_free(&opts)
         guard ret == 0 else {
@@ -632,7 +633,8 @@ public final class Demuxer: @unchecked Sendable {
     /// (3.24 MB/s -> ~1.7 MB/s). Tried+reverted: +sortdts (worse RSS), +discardcorrupt
     /// (worse RSS), +igndts (AetherEngine#5: matroska still emits dts=0 on HEVC open-GOP
     /// CRA B-frames, NOPTS repair stack stayed load-bearing).
-    private static func applyDemuxerOptions(_ opts: inout OpaquePointer?, isLive: Bool = false, skipDurationEstimate: Bool = false) {
+    private static func applyDemuxerOptions(_ opts: inout OpaquePointer?, isLive: Bool = false, skipDurationEstimate: Bool = false, skipAttachments: Bool = false) {
+        if skipAttachments { av_dict_set(&opts, "skip_attachments", "1", 0) }
         av_dict_set(&opts, "fflags", "+genpts", 0)
         if isLive || skipDurationEstimate {
             // Live sources have no Content-Length; stream-info pass seeks SEEK_END,

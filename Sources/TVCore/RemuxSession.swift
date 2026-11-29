@@ -31,6 +31,8 @@ final class RemuxSession: @unchecked Sendable {
         case dash(URL)
     }
 
+    private let requireExtendedCodec: Bool
+    private let requestedAudioStream: Int?
     private let inputSource: Input
     var source: RemuxSource? {
         if case .bytes(let source) = inputSource { return source }
@@ -74,7 +76,9 @@ final class RemuxSession: @unchecked Sendable {
 
     convenience init(source: RemuxSource) { self.init(input: .bytes(source)) }
 
-    init(input: Input) {
+    init(input: Input, requireExtendedCodec: Bool = false, requestedAudioStream: Int? = nil) {
+        self.requireExtendedCodec = requireExtendedCodec
+        self.requestedAudioStream = requestedAudioStream
         self.inputSource = input
         budget = Int(min(max(ProcessInfo.processInfo.physicalMemory / 24, 96 << 20), 384 << 20))
     }
@@ -284,6 +288,16 @@ final class RemuxSession: @unchecked Sendable {
             let stream = Self.stream(raw, index: Int(index))
             if stream.kind == .video, video < 0, stream.width > 0 { video = index }
             streams.append(stream)
+        }
+        if requireExtendedCodec {
+            let picture = streams.first { $0.index == Int(video) }
+            let audio = streams.filter { $0.kind == .audio }
+            let selected = requestedAudioStream.flatMap { id in audio.first { $0.index == id } }
+                ?? audio.first(where: \.isDefault) ?? audio.first
+            guard ["avs2", "avs3", "vvc", "vp5"].contains(picture?.codec ?? "")
+                    || ["av3a", "libtvav3a"].contains(selected?.codec ?? "") else {
+                throw TVError.unsupported("此媒体没有需要由转换器处理的音视频轨道")
+            }
         }
         var keyframes: [Int64] = []
         if video >= 0 {

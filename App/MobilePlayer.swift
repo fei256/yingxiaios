@@ -893,6 +893,13 @@ struct MobilePlayerView: View {
                 Text(L10n.text("LIVE")).font(.caption.weight(.bold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(.red, in: Capsule())
+                if let range = session.engine.liveSeekRange {
+                    Button { session.engine.seekFromUser(to: max(range.lowerBound, session.position - 15)) } label: {
+                        Image(systemName: "gobackward.15").playerControlTarget()
+                    }.accessibilityLabel("直播回退 15 秒").disabled(session.position <= range.lowerBound)
+                    Button("回到直播") { session.engine.seekFromUser(to: range.upperBound) }
+                        .disabled(range.upperBound - session.position < 2)
+                }
                 Spacer(minLength: 0)
             }
         } else if session.hasTimeline {
@@ -1072,6 +1079,10 @@ struct MobilePlayerView: View {
     private var decoderChoices: some View {
         WithPerceptionTracking {
             VStack(alignment: .leading, spacing: 12) {
+                if session.engine.canSelectSoftware {
+                    selectionRow("自动解码", selected: !session.engine.prefersSoftware) { session.engine.setSoftware(false) }
+                    selectionRow("软件播放路径", selected: session.engine.prefersSoftware) { session.engine.setSoftware(true) }
+                }
                 Text("当前解码：" + session.engine.currentDecoder).font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -1905,7 +1916,7 @@ private struct PlayerSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> Host {
         let view = Host(); view.backgroundColor = .black; view.clipsToBounds = true
         // The sibling PictureGestures view owns interaction; native render
-        // views (including replacement KS cores) must never take a control tap.
+        // video surfaces mounted during a replacement must never take a control tap.
         view.isUserInteractionEnabled = false
         view.update(engine: engine, aspect: aspect); return view
     }
@@ -1917,7 +1928,7 @@ private struct PlayerSurface: UIViewRepresentable {
     }
 }
 
-/// Delegates PiP to the same KS core that owns the picture and playback clock.
+/// Delegates PiP controls to the Aether session presenting the current item.
 @MainActor @Perceptible final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate {
     static let shared = PictureInPicture()
     let supported = AVPictureInPictureController.isPictureInPictureSupported()

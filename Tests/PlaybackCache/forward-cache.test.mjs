@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,6 +59,74 @@ async function resumeFixture(t, etag) {
   return { source, base, call, prepare, read, restart, get cache() { return service.cache; },
     release: id => call('playback.release', { id }) };
 }
+
+async function splitFixture(t, video, audio) {
+  const app = await resumeFixture(t, '"tracks"');
+  app.source.respond = (req, res) => {
+    const kind = req.url === '/isolated-video.mp4' ? 'video' : req.url === '/isolated-audio.m4a' ? 'audio' : null;
+    if (!kind) return false;
+    if (req.headers['x-track'] !== kind) { res.writeHead(403).end(); return true; }
+    const data = kind === 'video' ? video : audio;
+    const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+    const start = Number(range?.[1] || 0), end = range?.[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
+    if (start >= data.length) { res.writeHead(416, { 'Content-Range': 'bytes */' + data.length }).end(); return true; }
+    res.writeHead(range ? 206 : 200, { 'Content-Type': kind + '/mp4', 'Content-Length': end - start + 1,
+      'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': 'bytes ' + start + '-' + end + '/' + data.length } : {}) });
+    res.end(req.method === 'HEAD' ? undefined : data.subarray(start, end + 1));
+    return true;
+  };
+  return { ...app, open: (enabled, duration) => app.prepare('split', {
+    url: app.base + '/isolated-video.mp4', audioUrl: app.base + '/isolated-audio.m4a',
+    headers: { 'X-Track': 'video' }, audioHeaders: { 'X-Track': 'audio' }, duration,
+    enabled, aetherInput: true,
+  }) };
+}
+
+for (const enabled of [false, true]) {
+  test('the single player gets independently authenticated split tracks with cache ' + (enabled ? 'on' : 'off'), async t => {
+    const video = Buffer.from('video bytes'), audio = Buffer.from('audio bytes');
+    const app = await splitFixture(t, video, audio);
+    const prepared = await app.open(enabled, 14);
+    const response = await fetch(prepared.url);
+    assert.equal(response.status, 200);
+    const manifest = await response.text();
+    const tracks = [...manifest.matchAll(/<BaseURL>([^<]+)<\/BaseURL>/g)].map(m => m[1]);
+    assert.equal(tracks.length, 2);
+    assert.equal(tracks[1], prepared.audioCacheUrl);
+    for (const [i, bytes] of [video, audio].entries()) {
+      assert.deepEqual(Buffer.from(await (await fetch(tracks[i])).arrayBuffer()), bytes);
+    }
+    await app.release(prepared.ownerID);
+    assert.equal((await fetch(prepared.url)).status, 404);
+  });
+}
+
+test('FFmpeg opens, decodes and seeks the split manifest using both authenticated streams', { timeout: 50000 }, async t => {
+  const run = promisify(execFile), ffmpeg = process.env.FFMPEG || 'ffmpeg';
+  try { await run(ffmpeg, ['-version']); } catch (error) {
+    if (error.code === 'ENOENT') { t.skip('ffmpeg executable unavailable'); return; }
+    throw error;
+  }
+  const movie = fileURLToPath(new URL('../AetherPlayback/moving-tone.mp4', import.meta.url));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yingxia-split-fixtures-'));
+  t.after(async () => {
+    assert.equal(path.dirname(dir), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(dir).startsWith('yingxia-split-fixtures-'));
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  async function track(name, selector) {
+    const destination = path.join(dir, name);
+    await run(ffmpeg, ['-v', 'error', '-i', movie, '-map', selector, '-c', 'copy', '-movflags', '+faststart', destination]);
+    return fs.readFile(destination);
+  }
+  const app = await splitFixture(t, await track('video.mp4', '0:v:0'), await track('audio.m4a', '0:a:0'));
+  const prepared = await app.open(false, 14);
+  const { stdout } = await run(ffmpeg, ['-v', 'error', '-protocol_whitelist', 'http,tcp', '-f', 'dash',
+    '-ss', '5', '-i', prepared.url, '-t', '0.5', '-map', '0:v:0', '-map', '0:a:0',
+    '-f', 'framehash', '-'], { timeout: 25000 });
+  assert.match(stdout, /^0,\s+\d+,/m);
+  assert.match(stdout, /^1,\s+\d+,/m);
+});
 
 test('completed movie survives leaving playback and restarting the media host; resume seeks locally', async t => {
   const app = await resumeFixture(t, '"v1"');
@@ -162,6 +233,28 @@ async function drivePlaylistFixture(t) {
   const hlsSegment = async url => (await (await fetch(url)).text()).split('\n').find(line => line.startsWith('http'));
   return { ...app, media, requests, prepare, hlsSegment, playlists };
 }
+
+test('live DASH refreshes its authenticated timeline without retaining live media in the movie cache', async t => {
+  const app = await drivePlaylistFixture(t);
+  app.playlists['/live.mpd'] = '<MPD type="dynamic"><Period><AdaptationSet mimeType="video/mp4"><SegmentTemplate media="part-$Number%03d$-$RepresentationID$.m4s" startNumber="7"/><Representation id="v"/></AdaptationSet></Period></MPD>';
+  const params = { id: 'live-dash', url: app.base + '/live.mpd', format: 'mpd', isLive: true, aetherInput: true,
+    nativeTracks: true, headers: { Cookie: 'account=fixture' }, enabled: false };
+  const media = await app.call('playback.prepare', params);
+  let response = await fetch(media.cacheUrl);
+  assert.equal(response.status, 200);
+  const first = await response.text();
+  assert.match(first, /startNumber="7"/);
+  const segment = first.match(/media="([^"]+)"/)[1].replace('$Number%03d$', '007').replace('$RepresentationID$', 'v');
+  assert.deepEqual(Buffer.from(await (await fetch(segment)).arrayBuffer()), app.media);
+  app.playlists['/live.mpd'] = app.playlists['/live.mpd'].replace('startNumber="7"', 'startNumber="8"');
+  response = await fetch(media.cacheUrl);
+  assert.match(await response.text(), /startNumber="8"/);
+  const owner = app.cache.owners.get(media.ownerID);
+  assert.equal(owner.enabled, false);
+  assert.equal(owner.resources.size, 0);
+  await app.release(media.ownerID);
+  assert.equal((await fetch(media.cacheUrl)).status, 404);
+});
 
 test('an already open ad-clean HLS playlist starts caching its existing segment route on enable', async t => {
   const app = await drivePlaylistFixture(t);

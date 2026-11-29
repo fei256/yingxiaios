@@ -29,6 +29,14 @@ public final class AetherPlayback: NSObject {
         public let language: String?
         public let preferred: Bool
 
+        fileprivate init(option: AVMediaSelectionOption, id: Int, preferred: Bool) {
+            self.id = id
+            name = option.displayName
+            language = option.extendedLanguageTag ?? option.locale?.identifier
+            codec = ""
+            self.preferred = preferred
+        }
+
         fileprivate init(_ track: TrackInfo) {
             id = track.id
             name = track.name
@@ -65,11 +73,17 @@ public final class AetherPlayback: NSObject {
     private var seekTask: Task<Void, Never>?
     private weak var pipLayer: CALayer?
     private weak var previousHost: UIView?
+    private static let nativeAudioBase = 1_000_000
+    private weak var renditionItem: AVPlayerItem?
+    private var audibleGroup: AVMediaSelectionGroup?
+    private var requestedAudio: Int?
+    public var trackSwitchNeedsReopen: Bool { streamInput != nil }
     private var streamInput: (any AetherStreamInput)?
     private var stopped = false
     private var primarySubtitle: Int?
     private var secondarySubtitle: Int?
     private var registeredFonts: [CGFont] = []
+    private var fontObserver: AnyCancellable?
     public private(set) var pipController: AVPictureInPictureController?
     public var onSetPlaying: ((Bool) -> Void)?
     public var onSkip: ((Double, @escaping (Bool) -> Void) -> Void)?
@@ -77,10 +91,20 @@ public final class AetherPlayback: NSObject {
     public var time: Double { engine.currentTime }
     public var sourceTime: Double { engine.sourceTime }
     public var maximumRate: Float { engine.maxSupportedRate }
+    public var liveSeekRange: ClosedRange<Double>? {
+        guard engine.isLive else { return nil }
+        if let item = engine.directPlaylistItem {
+            let ranges = item.seekableTimeRanges.map(\.timeRangeValue)
+            guard let range = ranges.last(where: { CMTimeRangeContainsTime($0, time: item.currentTime()) }) ?? ranges.last else { return nil }
+            let lower = range.start.seconds, upper = range.end.seconds
+            return lower.isFinite && upper.isFinite && upper > lower ? lower...upper : nil
+        }
+        return engine.seekableLiveRange
+    }
     public var seekable: Bool {
-        if engine.isLive { return engine.seekableLiveRange != nil }
+        if engine.isLive { return liveSeekRange != nil }
         if let probed = engine.probedSourceIsSeekable { return probed }
-        return engine.currentAVPlayerItem?.seekableTimeRanges.isEmpty == false
+        return (engine.directPlaylistItem ?? engine.currentAVPlayerItem)?.seekableTimeRanges.isEmpty == false
     }
     public var duration: Double { engine.duration }
     public var sourceBytesRead: Int64 { engine.liveTelemetry?.demuxerBytesFetched ?? 0 }
@@ -90,6 +114,15 @@ public final class AetherPlayback: NSObject {
     public private(set) var hasPicture = false
     public var audioOnlyRoute: Bool { engine.videoRoute == .audio }
     public func sampleFirstOutput() async {
+        if ready, let item = engine.directPlaylistItem, renditionItem !== item {
+            renditionItem = item
+            let group = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+            guard !stopped, engine.directPlaylistItem === item else { return }
+            audibleGroup = group
+            if let id = requestedAudio, let group, group.options.indices.contains(id - Self.nativeAudioBase) {
+                item.select(group.options[id - Self.nativeAudioBase], in: group)
+            }
+        }
         guard !hasPicture, !stopped else { return }
         let available = audioOnlyRoute ? ready : await engine.hasVideoOutput()
         if !stopped { hasPicture = available }
@@ -110,6 +143,16 @@ public final class AetherPlayback: NSObject {
         let source = CGSize(width: CGFloat(engine.sourceVideoWidth), height: CGFloat(engine.sourceVideoHeight))
         return source.width > 0 ? source : engine.currentAVPlayerItem?.presentationSize ?? .zero
     }
+    public var permitsSoftwareSelection: Bool {
+        engine.videoRoute == .loopback || engine.videoRoute == .software
+    }
+    public var suggestsCodecAdapter: Bool {
+        if engine.audioDelivery == .droppedNoPipeline { return true }
+        let video = engine.sourceVideoCodecName?.lowercased() ?? ""
+        if ["vvc", "avs2", "avs3", "vp5"].contains(video) { return true }
+        guard let failure = engine.errorInfo else { return false }
+        return failure.kind == .noPlayableTrackWithinBudget || failure.kind == .audioBridgeProducedNoOutput
+    }
     public var decoder: String { engine.activeVideoDecoder ?? engine.videoRoute.rawValue }
     public var hardwareDecoding: Bool? {
         guard let label = engine.activeVideoDecoder else { return nil }
@@ -118,9 +161,20 @@ public final class AetherPlayback: NSObject {
         return nil
     }
     public var videoBitrate: Double? { engine.sourceVideoBitrate > 0 ? Double(engine.sourceVideoBitrate) : nil }
-    public var audioTracks: [Track] { engine.audioTracks.map(Track.init) }
+    public var audioTracks: [Track] {
+        guard let group = audibleGroup, renditionItem === engine.directPlaylistItem else { return engine.audioTracks.map(Track.init) }
+        return group.options.enumerated().map { ordinal, option in
+            Track(option: option, id: Self.nativeAudioBase + ordinal, preferred: group.defaultOption == option)
+        }
+    }
     public var subtitleTracks: [Track] { engine.subtitleTracks.map(Track.init) }
-    public var activeAudio: Int? { engine.activeAudioTrackIndex }
+    public var activeAudio: Int? {
+        if let group = audibleGroup, let item = engine.directPlaylistItem, item === renditionItem,
+           let option = item.currentMediaSelection.selectedMediaOption(in: group), let ordinal = group.options.firstIndex(of: option) {
+            return Self.nativeAudioBase + ordinal
+        }
+        return engine.activeAudioTrackIndex
+    }
     public var chapters: [(id: Int, title: String, start: Double, end: Double)] {
         engine.mediaChapters.map { ($0.id, $0.name, $0.startSeconds, $0.startSeconds + $0.durationSeconds) }
     }
@@ -135,13 +189,16 @@ public final class AetherPlayback: NSObject {
         self.engine = engine
         super.init()
         engine.bind(view: surface)
+        fontObserver = engine.$fontAttachments.sink { [weak self] fonts in self?.replaceFonts(fonts) }
     }
 
-    public func load(url: URL, headers: [String: String], live: Bool, hls: Bool, audioOnly: Bool, startPosition: Double?, audio: Int32?, input: (any AetherStreamInput)? = nil) async throws {
+    public func load(url: URL, headers: [String: String], live: Bool, hls: Bool, audioOnly: Bool, startPosition: Double?, audio: Int32?, software: Bool = false, input: (any AetherStreamInput)? = nil) async throws {
         var options = LoadOptions()
         options.httpHeaders = headers
         options.isLive = live
+        requestedAudio = audio.map(Int.init)
         options.audioOnly = audioOnly
+        options.preferredDecodePath = software ? .software : .automatic
         options.nativeRemoteHLS = hls && !url.isFileURL
         options.prepareNativeSubtitles = true
         options.preserveASSMarkup = true
@@ -154,22 +211,27 @@ public final class AetherPlayback: NSObject {
             throw CancellationError()
         }
         try Task.checkCancellation()
+        probeFrameRate = probe?.videoFrameRate
+        probeCodec = probe?.videoCodecName
+    }
+
+    private func replaceFonts(_ fonts: [FontAttachment]) {
+        for font in registeredFonts { CTFontManagerUnregisterGraphicsFont(font, nil) }
+        registeredFonts.removeAll()
         var remainingFontBytes = 32 * 1024 * 1024
-        for font in engine.fontAttachments where !font.data.isEmpty && font.data.count <= remainingFontBytes {
+        for font in fonts where !font.data.isEmpty && font.data.count <= remainingFontBytes {
             remainingFontBytes -= font.data.count
             if let provider = CGDataProvider(data: font.data as CFData), let face = CGFont(provider),
                CTFontManagerRegisterGraphicsFont(face, nil) { registeredFonts.append(face) }
         }
-        probeFrameRate = probe?.videoFrameRate
-        probeCodec = probe?.videoCodecName
     }
 
     public func stop() {
         stopped = true
         streamInput?.cancel()
         streamInput = nil
-        for font in registeredFonts { CTFontManagerUnregisterGraphicsFont(font, nil) }
-        registeredFonts.removeAll()
+        fontObserver = nil
+        replaceFonts([])
         seekObserver = nil
         seekTask?.cancel()
         pipController?.stopPictureInPicture()
@@ -182,7 +244,15 @@ public final class AetherPlayback: NSObject {
     public func pause() { engine.pause() }
     public func setVolume(_ volume: Float) { engine.volume = volume }
     public func setAudioDelay(_ delay: Double) { engine.setAudioDelay(delay) }
-    public func selectAudio(_ index: Int) { engine.selectAudioTrack(index: index) }
+    public func selectAudio(_ index: Int) {
+        requestedAudio = index
+        if let item = engine.directPlaylistItem, let group = audibleGroup,
+           item === renditionItem, group.options.indices.contains(index - Self.nativeAudioBase) {
+            item.select(group.options[index - Self.nativeAudioBase], in: group)
+        } else {
+            engine.selectAudioTrack(index: index)
+        }
+    }
     public func selectSubtitle(_ index: Int?, secondary: Bool) {
         if secondary {
             secondarySubtitle = index
@@ -234,6 +304,10 @@ public final class AetherPlayback: NSObject {
             guard let self, !self.stopped else { return }
             await self.engine.seek(to: target)
         }
+    }
+
+    public func bufferedThumbnail(at time: Double) async -> CGImage? {
+        await engine.scrubThumbnail(atSeconds: time, maxWidth: 320)
     }
 
     public func setContentMode(_ mode: UIView.ContentMode) {

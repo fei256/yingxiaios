@@ -66,6 +66,10 @@ protocols = {name: linked(symbol) for name, symbol in {
 for name, present in protocols.items():
     if not present:
         errors.append(f'Missing linked media protocol: {name}')
+input_adapter = {name: linked(name) for name in ('tvm_open_dash', 'tvm_broadcast_create', 'tvm_broadcast_read',
+                                                'tvm_broadcast_cancel', 'ff_mpegts_muxer')}
+if not all(input_adapter.values()):
+    errors.append('DASH or live MPEG-TS input adapter is missing from the app')
 ksplayer = any(name in live for name in ('KSMEPlayer', 'KSPlaybackEngine', 'KSPlayer.build/', 'FFmpegKit.build/'))
 if ksplayer:
     errors.append('Legacy playback objects are linked into the iOS app')
@@ -153,6 +157,7 @@ if not (app / 'AetherNotices.txt').is_file():
 report = {
     'validation_kind': 'linked-binary inspection; no device runtime execution',
     'ksplayer_linked': ksplayer, 'aether_ffmpeg_binding_verified': aether_bound,
+    'input_adapter_symbols': input_adapter,
     'static_ffmpeg_scope': 'TVMedia input adapter functions; codec presence is not device playback verification',
     'decoders': codecs, 'demuxers': formats, 'protocols': protocols, 'aether_filter_bindings': filter_bindings, 'disc_reader': disc,
     'avs_native_implementations': avs,

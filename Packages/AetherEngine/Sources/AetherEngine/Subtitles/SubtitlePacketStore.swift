@@ -190,7 +190,7 @@ final class SubtitlePacketStore: @unchecked Sendable {
     private func appendLocked(streamIndex: Int32, ptsSeconds: Double, durationSeconds: Double,
                               flags: Int32, payload: Data, webvttSettings: String? = nil) {
         let before = bytesByStream[streamIndex] ?? 0
-        var entries = entriesByStream[streamIndex] ?? []
+        var entries = entriesByStream.removeValue(forKey: streamIndex) ?? []
         var bytes = before
         // #362: a re-harvest of a packet already stored takes the FRESH sequence. It is a new
         // observation of that position by the run doing the writing, and that is exactly what the

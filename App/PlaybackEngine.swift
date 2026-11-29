@@ -164,6 +164,15 @@ struct PlaybackChapter: Identifiable, Equatable {
     private(set) var bitrate: Double = 0
     private(set) var frameRate: Double = 0
     private(set) var currentDecoder = "准备中"
+    private(set) var canSelectSoftware = false
+    private(set) var prefersSoftware = UserDefaults.standard.bool(forKey: "local.aether.software")
+    var suggestsCodecAdapter: Bool { aether?.suggestsCodecAdapter == true }
+    func setSoftware(_ enabled: Bool) {
+        guard canSelectSoftware, prefersSoftware != enabled else { return }
+        prefersSoftware = enabled
+        UserDefaults.standard.set(enabled, forKey: "local.aether.software")
+        onReopenRequested?()
+    }
     private(set) var videoSelection: String?
     private(set) var audioSelection: String?
     private(set) var subtitleSelection: String?
@@ -214,7 +223,14 @@ struct PlaybackChapter: Identifiable, Equatable {
                            secondarySubtitle: secondarySubtitleSelection)
     }
     var startupMediaTime: Double? { hasPicture ? position : nil }
-    var seekable: Bool { isReady && duration > 0 && aether?.seekable != false }
+    private(set) var liveSeekRange: ClosedRange<Double>?
+    private var seekRange: ClosedRange<Double>? {
+        guard isReady else { return nil }
+        if let liveSeekRange { return liveSeekRange }
+        guard duration > 0, aether?.seekable == true else { return nil }
+        return 0...max(0, duration - 0.05)
+    }
+    var seekable: Bool { seekRange != nil }
     var displayPosition: Double { position }
     var maximumRate: Float { aether?.maximumRate ?? (videoSelection == "no" ? 3 : 2) }
     @PerceptionIgnored private var openID = UUID()
@@ -291,9 +307,11 @@ struct PlaybackChapter: Identifiable, Equatable {
                     guard let self else { done(false); return }
                     self.seekFromUser(to: self.position + offset, completion: done)
                 }
-                let broadcast = PlaybackInputRoute.resolve(url: url, format: nil, separateAudio: false) == .networkStream
-                    ? try BroadcastInput(url: url, headers: headers) : nil
-                try await player.load(url: url, headers: headers, live: live, hls: hls, audioOnly: audioOnly, startPosition: startPosition, audio: self.audioSelection.flatMap(Int32.init), input: broadcast)
+                let route = PlaybackInputRoute.resolve(url: url, format: nil, separateAudio: false)
+                let liveDASH = live && route == .dash && url.host == "127.0.0.1" && url.path.hasPrefix("/dash-cache/")
+                let broadcast = liveDASH || route == .networkStream
+                    ? try BroadcastInput(url: url, headers: headers, dash: liveDASH) : nil
+                try await player.load(url: url, headers: headers, live: live, hls: hls, audioOnly: audioOnly, startPosition: startPosition, audio: self.audioSelection.flatMap(Int32.init), software: self.prefersSoftware && !hls && !audioOnly, input: broadcast)
                 guard self.openID == opening, !Task.isCancelled else { return }
                 player.setVolume(self.muted || self.audioOff ? 0 : self.volume)
                 player.setAudioDelay(self.audioDelay)
@@ -321,6 +339,7 @@ struct PlaybackChapter: Identifiable, Equatable {
         if !seeking { position = Self.finite(player.time) }
         bytesRead = player.sourceBytesRead
         duration = Self.finite(player.duration)
+        liveSeekRange = player.liveSeekRange.flatMap { $0.lowerBound.isFinite && $0.upperBound.isFinite && $0.upperBound > $0.lowerBound ? $0 : nil }
         bufferedPosition = max(position, Self.finite(player.buffered))
         presentationSize = player.size
         if isReady && !player.ready { appliedAetherSubtitles = nil }
@@ -338,6 +357,7 @@ struct PlaybackChapter: Identifiable, Equatable {
         if now >= nextPlaybackInfoSample || (isReady && !aetherReadyDelivered) {
             nextPlaybackInfoSample = now + 1
             currentDecoder = "AetherEngine · " + player.decoder
+            canSelectSoftware = player.permitsSoftwareSelection
             frameRate = Self.finite(player.frameRate ?? 0)
             var info = PlaybackInfo()
             info.width = Int(presentationSize.width); info.height = Int(presentationSize.height)
@@ -444,9 +464,11 @@ struct PlaybackChapter: Identifiable, Equatable {
         currentSeek = nil; pendingSeek = nil; seekSequence += 1; renderingTimeline &+= 1
         observedPiP = nil
         nextPlaybackInfoSample = 0
+        canSelectSoftware = false
         videoBitDepth = nil
         mediaID = nil; position = 0; duration = 0; bufferedPosition = 0
         lastStoppedPicture = nil
+        liveSeekRange = nil
         isReady = false; paused = true; buffering = false; wantsPlaying = false; hasPicture = false
         hasPresentedPicture = false
         externalSubtitleDocuments = [:]; externalSubtitleOrder = []
@@ -524,14 +546,14 @@ struct PlaybackChapter: Identifiable, Equatable {
         renderingRevision = UUID()
     }
     func seekFromUser(to time: Double, completion: @escaping (Bool) -> Void = { _ in }) {
-        if isReady, seekable, time.isFinite { onUserSeek?(min(max(0, time), duration)) }
+        if let range = seekRange, time.isFinite { onUserSeek?(min(max(range.lowerBound, time), range.upperBound)) }
         seek(to: time, completion: completion)
     }
     func seek(to requested: Double, completion: @escaping (Bool) -> Void = { _ in }) {
-        guard requested.isFinite, isReady, seekable else { completion(false); return }
+        guard requested.isFinite, let range = seekRange else { completion(false); return }
         seekSequence += 1
         renderingTimeline &+= 1
-        let target = min(max(0, requested), duration > 0 ? max(0, duration - 0.05) : max(0, requested))
+        let target = min(max(range.lowerBound, requested), range.upperBound)
         let request = SeekRequest(sequence: seekSequence, time: target, completion: completion)
         if let previous = pendingSeek { previous.completion(false) }
         pendingSeek = request
@@ -566,6 +588,7 @@ struct PlaybackChapter: Identifiable, Equatable {
         setMuted(muted)
         guard !audioOff, let aether else { return }
         if let stream = id.flatMap(Int.init) ?? aether.audioTracks.first(where: \.preferred)?.id ?? aether.audioTracks.first?.id {
+            if aether.trackSwitchNeedsReopen, stream != aether.activeAudio { onReopenRequested?(); return }
             aether.selectAudio(stream)
         }
         refreshAetherTracks(aether)
@@ -627,8 +650,12 @@ struct PlaybackChapter: Identifiable, Equatable {
         if let aether { refreshAetherTracks(aether) }
     }
     func thumbnail(at time: Double) async -> CGImage? {
-        guard paused || (hasPicture && !buffering && bufferedPosition - position >= 3) else { return nil }
         guard time.isFinite, time >= 0, let reader = thumbnailReader, let identity = mediaID else { return nil }
+        if let snapshot = await aether?.bufferedThumbnail(at: time) {
+            return mediaID == identity && !Task.isCancelled ? snapshot : nil
+        }
+        guard mediaID == identity, !Task.isCancelled, reader.readsWithoutOrigin || paused
+                || (hasPicture && !buffering && bufferedPosition - position >= 3) else { return nil }
         let image = await reader.image(at: time)
         guard mediaID == identity, thumbnailReader === reader else { return nil }
         return image

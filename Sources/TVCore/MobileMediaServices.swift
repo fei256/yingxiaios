@@ -64,7 +64,7 @@ public enum MobileMediaServices {
         let format = descriptor.format.lowercased().split(separator: ";", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         var hls = ["m3u8", "application/vnd.apple.mpegurl", "application/x-mpegurl"].contains(format) || url.pathExtension.lowercased() == "m3u8"
         let dash = PlaybackInputRoute.resolve(url: url, format: format, separateAudio: false) == .dash
-        let needsManifest = !isLive && (dash || descriptor.audioURL != nil)
+        let needsManifest = dash || (!isLive && descriptor.audioURL != nil)
         if isLive && descriptor.audioURL != nil { throw TVError.unsupported("当前直播带有分离音轨，请选择完整音视频线路") }
         if descriptor.audioURL != nil, hls || dash { throw TVError.unsupported("当前播放清单另带分离音轨，暂不支持此组合，请选择完整音视频线路") }
         // Unknown HTTP containers may be HLS dispatchers. The setting also

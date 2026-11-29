@@ -13,7 +13,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
 }
 
 /// iPhone and iPad share one playback session, including while its PiP window owns the picture.
-/// The selected backend owns the movie. Shared platform helpers construct their AVKit objects on demand.
+/// Aether owns video transport. Shared platform helpers construct their AVKit objects on demand.
 @MainActor @Perceptible final class PlaybackSession {
     static let sharedLocal = PlaybackSession()
     static weak var current: PlaybackSession?
@@ -353,10 +353,6 @@ private final class AudioServiceObservation: @unchecked Sendable {
         error = nil; loading = true; showsPicture = false; buffering = false
         skipLookupEligible = false; openingFrameTarget = nil; seekingSegment = false
         remoteSkip.begin(channel: channel, isLive: isLive)
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch { Diagnostics.shared.failure("player", "audio session", error) }
         let descriptor = channel.playback
         let audioOnly = selections?.video == "no"
         selectedSpeed = min(selectedSpeed, audioOnly ? 3 : 2)
@@ -609,6 +605,8 @@ private final class AudioServiceObservation: @unchecked Sendable {
         guard recovery == nil else { return }
         if let failure {
             Diagnostics.shared.record(.warning, "player.recovery", "event=failure code=\(PlaybackFailureDiagnostics.codes(failure)) attempts=\(recoveryAttempts) decoderAttempts=\(decoderRecoveryAttempts) \(engine.failureDiagnostic)")
+            if !isLive, engine.suggestsCodecAdapter, currentPrepared?.disc == nil, currentPrepared?.remuxURL == nil,
+               recoverPlayback(reusePrepared: true, adaptCodec: true) { return }
             if failure is PlaybackFailure {
                 // First-open incompatibility needs another line/decoder. Only a
                 // decoder that already presented this input may be rebuilt once.
@@ -840,7 +838,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
             Diagnostics.shared.record(.warning, "player.audio", "event=media-services \(available ? "reset" : "lost")")
         }
     }
-    @discardableResult private func recoverPlayback(reusePrepared: Bool = false, audioServices: AudioServicesResumeContext? = nil) -> Bool {
+    @discardableResult private func recoverPlayback(reusePrepared: Bool = false, audioServices: AudioServicesResumeContext? = nil, adaptCodec: Bool = false) -> Bool {
         guard audioServices != nil || !engine.requiresAudioServicesResume else { return false }
         guard recovery == nil, audioServices != nil || recoveryAttempts < 2, !selectingDiscTitle,
               preparation == nil || engine.mediaID == generation.uuidString,
@@ -867,10 +865,22 @@ private final class AudioServiceObservation: @unchecked Sendable {
             do {
                 let channel = !reusePrepared && LiveCatalog.isRoom(source.url) ? try await LiveCatalog.resolve(source).0 : source
                 let prepared: Prepared
-                if reusePrepared, let current = self.currentPrepared { prepared = current }
+                if adaptCodec, var current = self.currentPrepared {
+                    let input = current.cacheIOURL ?? current.url
+                    let remux = try await Remux.openExtendedInput(input,
+                        headers: current.cacheIOURL == nil ? current.headers : [:], requireExtendedCodec: true,
+                        audioStream: self.engine.audioSelection.flatMap(Int.init))
+                    guard self.generation == active, !Task.isCancelled else { Remux.stop(remux); return }
+                    current.remuxURL = remux
+                    current.cacheIOURL = nil
+                    current.url = remux
+                    current.headers = [:]
+                    prepared = current
+                } else if reusePrepared, let current = self.currentPrepared { prepared = current }
                 else { prepared = try await self.prepare(channel) }
                 guard self.generation == active, !Task.isCancelled else {
                     if !reusePrepared { Self.release(channel, prepared) }
+                    else if adaptCodec, let remux = prepared.remuxURL { Remux.stop(remux) }
                     return
                 }
                 // Take the latest intent: pause/seek can be used while network
@@ -977,10 +987,7 @@ private final class AudioServiceObservation: @unchecked Sendable {
                 remux = try await Remux.openLocalDASH(prepared.cacheIOURL ?? prepared.url)
             case .extendedCodec where !isLive:
                 let input = prepared.cacheIOURL ?? prepared.url
-                let source: RemuxSource
-                if input.isFileURL { source = try Remux.fileSource(input) }
-                else { source = try await Remux.httpSource(input, headers: prepared.cacheIOURL == nil ? prepared.headers : [:]) }
-                remux = try await Remux.open(source)
+                remux = try await Remux.openExtendedInput(input, headers: prepared.cacheIOURL == nil ? prepared.headers : [:])
             default:
                 break
             }

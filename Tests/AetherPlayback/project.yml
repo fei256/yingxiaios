@@ -28,6 +28,8 @@ targets:
       - Host.swift
       - path: moving-tone.mp4
         buildPhase: resources
+      - path: header-events.mkv
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.yingxia.aether-playback-checks

@@ -50,6 +50,16 @@ public enum Remux {
         return try await serve(session)
     }
 
+    public static func openExtendedInput(_ url: URL, headers: [String: String],
+                                         requireExtendedCodec: Bool = false, audioStream: Int? = nil) async throws -> URL {
+        let source: RemuxSource
+        if url.isFileURL { source = try fileSource(url) }
+        else { source = try await httpSource(url, headers: headers) }
+        let session = RemuxSession(input: .bytes(source), requireExtendedCodec: requireExtendedCodec, requestedAudioStream: audioStream)
+        try await session.open()
+        return try await serve(session)
+    }
+
     public static func openLocalDASH(_ url: URL) async throws -> URL {
         guard url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
               url.path.hasPrefix("/dash-cache/") || url.path.hasPrefix("/playback/") else { throw TVError.invalidURL }

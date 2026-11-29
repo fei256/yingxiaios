@@ -19,7 +19,7 @@ function xmlValue(value) {
 // A small token-preserving XML reader: untouched timing/codec/DRM metadata is
 // emitted byte-for-byte. DTDs, entities and external XML include branches are
 // unsupported and therefore return to the source's native DASH demuxer.
-function parseXML(source) {
+function parseXML(source, allowLive = false) {
   if (/<!DOCTYPE|<!ENTITY|<!\[CDATA\[|\bxlink:|\bxml:base/i.test(source)) throw new Error('Unsupported MPD XML');
   const document = { name: '', children: [], start: 0, end: source.length }, stack = [document];
   const tokens = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<\/?[A-Za-z_][^<>]*>/g;
@@ -52,7 +52,7 @@ function parseXML(source) {
   }
   if (stack.length !== 1 || document.children.length !== 1 || document.children[0].localName !== 'MPD') throw new Error('Invalid MPD');
   const root = document.children[0];
-  if (root.attributes.get('type')?.value === 'dynamic') throw new Error('Live DASH is not cached');
+  if (!allowLive && root.attributes.get('type')?.value === 'dynamic') throw new Error('Live DASH is not cached');
   return root;
 }
 
@@ -71,9 +71,9 @@ export class DashCache {
     this.baseURL = typeof baseURL === 'function' ? baseURL : () => baseURL;
     Object.assign(this, { cache, maxPlaylistBytes, maxRoutes }); this.contexts = new Map();
   }
-  prepare(id, address, headers, owner) {
+  prepare(id, address, headers, owner, requireProxy = false) {
     const token = randomBytes(24).toString('hex');
-    const context = { id, token, address, headers: normalizeHeaders(headers), owner, routes: new Map(), routeKeys: new Map(), snapshot: null, fallback: false };
+    const context = { id, token, address, headers: normalizeHeaders(headers), owner, routes: new Map(), routeKeys: new Map(), snapshot: null, fallback: false, requireProxy, generation: 0 };
     this.contexts.set(token, context);
     owner.openingMedia = signal => this.openingMedia(context, signal);
     return `${this.baseURL()}/dash-cache/${token}/index.mpd`;
@@ -148,13 +148,15 @@ export class DashCache {
         prefix: mode === 'base' ? new URL('.', parsed).href : '' };
       context.routes.set(token, route); context.routeKeys.set(key, route);
     }
+    if (context.owner.live) route.generation = context.generation;
     const source = new URL(address);
     const query = source.search;
     const pathname = source.pathname;
     return `${this.baseURL()}/dash-cache/${context.token}/${route.token}${pathname}${query}`;
   }
   rewrite(context, source, sourceURL) {
-    const root = parseXML(source), edits = [];
+    const root = parseXML(source, context.owner.live), edits = [];
+    context.generation++;
     const remove = node => edits.push({ start: node.start, end: node.end, value: '' });
     const text = (node, value) => edits.push({ start: node.openEnd, end: node.closeStart, value: xmlEscape(value) });
     const childXML = (node, base) => {
@@ -194,7 +196,7 @@ export class DashCache {
     };
     const addressing = new Set(['SegmentTemplate', 'SegmentList', 'SegmentBase']);
     const visit = (node, inheritedBase, inheritedDescriptor = []) => {
-      if (['Location', 'PatchLocation'].includes(node.localName)) { remove(node); return; }
+      if (['Location', 'PatchLocation'].includes(node.localName) || (context.owner.live && node.localName === 'UTCTiming')) { remove(node); return; }
       const bases = node.children.filter(child => child.localName === 'BaseURL');
       if (bases.length > 1) throw new Error('Alternative DASH BaseURL origins require native resolution');
       let base = inheritedBase;
@@ -221,6 +223,12 @@ export class DashCache {
       for (const child of node.children) if (child.localName !== 'BaseURL' && !addressing.has(child.localName)) visit(child, base, descriptor);
     };
     visit(root, sourceURL);
+    if (context.owner.live) {
+      for (const [key, route] of context.routeKeys) {
+        if (route.generation >= context.generation - 1) continue;
+        context.routeKeys.delete(key); context.routes.delete(route.token);
+      }
+    }
     edits.sort((left, right) => right.start - left.start);
     let result = source;
     for (const edit of edits) result = result.slice(0, edit.start) + edit.value + result.slice(edit.end);
@@ -260,7 +268,11 @@ export class DashCache {
         return context.snapshot;
       } catch (error) {
         signal.throwIfAborted();
-        context.fallback = true; context.owner.nativeFallback = true; context.routes.clear(); context.routeKeys.clear(); return null;
+        if (!context.owner.live) {
+          context.fallback = true; context.owner.nativeFallback = !context.requireProxy;
+          context.routes.clear(); context.routeKeys.clear();
+        }
+        return null;
       } finally { remote?.release(); await remote?.response.body?.cancel().catch(() => {}); }
     })().finally(() => { context.loading = null; });
     return context.loading;
@@ -293,8 +305,13 @@ export class DashCache {
       const signal = AbortSignal.any([context.owner.controller.signal, disconnected.signal]);
       try {
         if (preview && (!context.owner.enabled || !context.snapshot)) { response.writeHead(504).end(); return true; }
-        const snapshot = context.snapshot || (!context.fallback ? await this.snapshot(context, signal) : null);
-        if (!snapshot) { response.writeHead(preview ? 504 : 307, preview ? {} : { Location: context.address, 'Cache-Control': 'no-store' }).end(); return true; }
+        const cached = context.owner.live && !preview ? null : context.snapshot;
+        const snapshot = cached || (!context.fallback ? await this.snapshot(context, signal) : null);
+        if (!snapshot) {
+          if (preview || context.requireProxy) response.writeHead(preview ? 504 : 502).end();
+          else response.writeHead(307, { Location: context.address, 'Cache-Control': 'no-store' }).end();
+          return true;
+        }
         const manifest = preview ? snapshot.preview : snapshot.manifest;
         response.writeHead(200, { 'Content-Type': 'application/dash+xml', 'Content-Length': Buffer.byteLength(manifest), 'Cache-Control': 'no-store' });
         response.end(request.method === 'HEAD' ? undefined : manifest);
@@ -312,8 +329,14 @@ export class DashCache {
     if (!address) { response.writeHead(404).end(); return true; }
     const resource = this.cache.resource(context.owner, address, route.headers);
     resource.scopedCredentials = true;
-    if (preview) await this.cache.preview(resource, request, response);
-    else await this.cache.transfer(context.owner, resource, {}, request, response);
+    try {
+      if (preview) await this.cache.preview(resource, request, response);
+      else await this.cache.transfer(context.owner, resource, {}, request, response);
+    } finally {
+      if (context.owner.live && context.owner.resources.get(resource.key) === resource) {
+        context.owner.resources.delete(resource.key); this.cache.routes.delete(resource.token);
+      }
+    }
     return true;
   }
   release(id) { for (const [token, context] of this.contexts) if (context.id === id) this.contexts.delete(token); }

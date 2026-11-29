@@ -104,7 +104,13 @@ struct RemuxPlan: Sendable, Equatable {
     }
 
     static func make(streams: [Stream], keyframes: [Int64], start: Int64, duration: Int64, size: Int64, device: Device) -> RemuxPlan? {
-        guard duration > 0, let video = streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 }) else { return nil }
+        guard duration > 0 else { return nil }
+        guard let video = streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 }) else {
+            let audio = streams.filter { $0.kind == .audio && $0.channels > 0 }.prefix(8).map(audioTrack)
+            guard audio.contains(where: { ["av3a", "libtvav3a"].contains($0.stream.codec) }) else { return nil }
+            return RemuxPlan(tracks: audio, bounds: segmentBounds(keyframes: [], start: start,
+                duration: duration, copied: false), size: size)
+        }
         var tracks = [videoTrack(video, device: device)]
         tracks += streams.filter { $0.kind == .video && $0.index != video.index && $0.width > 0 && $0.height > 0 }.prefix(3).map { videoTrack($0, device: device) }
         tracks += streams.filter { $0.kind == .audio && $0.channels > 0 }.prefix(8).map(audioTrack)
@@ -217,6 +223,14 @@ struct RemuxPlan: Sendable, Equatable {
             attributes += ["DEFAULT=\(index == defaultAudio ? "YES" : "NO")", "AUTOSELECT=YES",
                            "CHANNELS=\"\(Self.channels(track))\"", "URI=\"\(index).m3u8\""]
             lines.append("#EXT-X-MEDIA:" + attributes.joined(separator: ","))
+        }
+        if tracks.first?.kind == .audio, let selected = defaultAudio {
+            let track = tracks[selected]
+            let rate = max(64_000, track.mode == .copy ? Int(track.stream.bitRate) : track.bitRate)
+            var attributes = ["BANDWIDTH=\(rate * 2)", "AUDIO=\"audio\""]
+            if let codec = codecs[selected] { attributes.append("CODECS=\"\(codec)\"") }
+            lines += ["#EXT-X-STREAM-INF:" + attributes.joined(separator: ","), "\(selected).m3u8"]
+            return lines.joined(separator: "\n") + "\n"
         }
         names.removeAll()
         let subtitles = tracks.indices.filter { tracks[$0].kind == .subtitle }

@@ -303,7 +303,7 @@ export class MediaCache {
     this.retentionHours = policy.retentionHours;
     this.videoMaxBytes = policy.enabled ? policy.sizeGB * GiB : 0;
     for (const owner of this.owners.values()) {
-      if (owner.music || owner.speculative) continue;
+      if (owner.music || owner.speculative || owner.live) continue;
       const enabling = policy.enabled && !owner.enabled;
       owner.enabled = policy.enabled; owner.maxBytes = policy.enabled ? policy.sizeGB * GiB : 0;
       if (!policy.enabled) { owner.cacheRevision++; for (const resource of owner.resources.values()) resource.pending.clear(); }

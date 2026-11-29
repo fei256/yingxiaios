@@ -860,8 +860,7 @@ public struct CatalogClient: Sendable {
     private func resolveSelectedPlayback(_ plan: PlaybackPlan, choice: PlaybackChoice) async throws -> Channel {
         if let url = URL(string: choice.address), DashManifest.recognizes(url) {
             #if os(iOS)
-            // KSPlayer's FFmpeg demuxer reads ordinary DASH directly, including
-            // SegmentTemplate/SegmentList manifests the AVPlayer bridge cannot represent.
+            // Preserve the MPD and source headers for the iOS DASH input adapter.
             return Channel(name: choice.name, group: plan.group, url: url, headers: plan.headers, subtitles: plan.subtitles,
                            playback: choice.playback ?? PlaybackDescriptor(format: "mpd"))
             #else

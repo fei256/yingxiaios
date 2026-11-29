@@ -19,8 +19,6 @@ import QuartzCore
             // The renderer owns that transform; update its local geometry only.
             if picture.bounds != bounds { picture.bounds = bounds }
             if picture.center != center { picture.center = center }
-            // MetalPlayView pins its Metal/display-layer children with AutoLayout.
-            // A resized parent alone leaves those children at the previous size.
             picture.layoutIfNeeded()
         }
     }
