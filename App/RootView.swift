@@ -18,7 +18,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .home, .discover: return "首页"
         case .sites: return "站点"
         case .python: return "python"
-        case .history: return "观看"
+        case .history: return "我的"
         case .favorites: return "收藏"
         case .music: return "音乐"
         case .push: return "推送"
@@ -815,8 +815,7 @@ struct RouteStack<Root: View>: View {
                 .environment(\.openRoute, stack.opener)
                 .appOnChange(of: request) { _, route in if let route { stack.opener(route) } }
                 .appOnChange(of: reset) { _, _ in
-                    // Pop native destinations while retaining the root's WKWebView,
-                    // document state and scroll position on an explicit Home selection.
+                    // Pop pushed destinations while retaining the tab's root view.
                     stack.path = NavigationPath()
                 }
         }

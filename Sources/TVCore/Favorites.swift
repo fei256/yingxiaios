@@ -213,6 +213,10 @@ struct FavoriteDocument: Codable {
     /// Earlier editions could save individual episodes. Present each as its title while preserving
     /// the original record until the viewer explicitly removes or clears that title.
     public var titleVideos: [FavoriteVideo] {
+        Self.titleVideos(in: items)
+    }
+
+    nonisolated public static func titleVideos(in items: [FavoriteItem]) -> [FavoriteVideo] {
         var seen = Set<String>()
         return items.compactMap { item -> FavoriteVideo? in
             let video: FavoriteVideo

@@ -97,6 +97,15 @@ struct CatalogEpisodePlayback: Identifiable {
             return PlaybackHistoryContext.sourceIdentity(origin)
         })
     }
+    #if os(iOS)
+    var journalLibraryInput: JournalLibraryInput {
+        let catalog = subscription.map { config in
+            config.sites.map { JournalSources.CatalogSource(key: $0.sourceKey, origin: $0.origin(or: config.origin), isBuiltIn: $0.isBuiltIn) }
+        } ?? []
+        let sources = JournalSources(scope: historyScope, catalog: catalog, enabledOrigins: enabledHistorySourceIdentities)
+        return JournalLibraryInput(entries: playbackHistory.entries, favorites: favorites.items, sources: sources)
+    }
+    #endif
     /// Disabled or removed providers keep their saved rows, but do not appear in Watching or
     /// finish an in-flight resume. A refresh may remove a title; its provider still owns the row.
     private func historySourceEnabled(_ context: PlaybackHistoryContext) -> Bool {

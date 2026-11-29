@@ -13,6 +13,7 @@ private struct LocalHTMLDockHiddenKey: EnvironmentKey { static let defaultValue 
 private struct LocalPageActiveKey: EnvironmentKey { static let defaultValue = true }
 private struct LocalHomeSourcePanelKey: EnvironmentKey { static let defaultValue: (@MainActor @Sendable () -> Void)? = nil }
 extension EnvironmentValues {
+    @Entry var setDetailDockHidden: (@MainActor @Sendable (UUID, Bool) -> Void)? = nil
     var localDockVisible: Bool {
         get { self[LocalDockVisibleKey.self] }
         set { self[LocalDockVisibleKey.self] = newValue }
@@ -60,10 +61,12 @@ struct LocalAppNavigation: View {
     @State private var metadataRevision = TMDBServiceSettings.identity
     @State private var keyboardVisible = false
     @State private var htmlDockHidden = false
+    @State private var dockHidingDetails: [AppSection: Set<UUID>] = [:]
     @State private var restoredDestination = false
     @State private var preparedHomeSource = false
     @State private var homeRevision = 0
     @State private var homeResetID: UUID?
+    @State private var journalResetID: UUID?
     @State private var selectedHome = LocalHomeTarget.load()
     @State private var homeTaps = LocalHomeTapState()
     @State private var pendingHomeNavigation = false
@@ -86,7 +89,10 @@ struct LocalAppNavigation: View {
         return current == .home && LocalHTMLHomeStore.load().active != nil
     }
     private var coveredByPlayer: Bool { store.playing != nil && !PictureInPicture.shared.hidesPlayer }
-    private var dockVisible: Bool { !keyboardVisible && !(htmlHomeSelected && htmlDockHidden) }
+    private func reservesDockSpace(in section: AppSection) -> Bool {
+        !keyboardVisible && dockHidingDetails[section]?.isEmpty != false
+    }
+    private var dockVisible: Bool { reservesDockSpace(in: current) && !(htmlHomeSelected && htmlDockHidden) }
 
     var body: some View {
         WithPerceptionTracking {
@@ -95,7 +101,8 @@ struct LocalAppNavigation: View {
                     ZStack {
                         ForEach(Array(visited).sorted { $0.rawValue < $1.rawValue }) { section in
                             WithPerceptionTracking {
-                                RouteStack(reset: section == .home ? homeResetID : nil) {
+                                let reservesSpace = reservesDockSpace(in: section)
+                                RouteStack(reset: stackResetID(for: section)) {
                                     WithPerceptionTracking {
                                         if section == .sites || section == .python {
                                             sourcePage(section)
@@ -107,7 +114,12 @@ struct LocalAppNavigation: View {
                                 }
                                 .frame(width: viewport.size.width, height: viewport.size.height)
                                 .environment(\.isLocalPageActive, current == section && !sourcePanelBlocksInput && !coveredByPlayer)
-                                .environment(\.localDockInset, keyboardVisible ? 0 : dockInset)
+                                .environment(\.localDockInset, reservesSpace ? dockInset : 0)
+                                .environment(\.localDockTop, reservesSpace ? viewport.frame(in: .global).maxY - dockInset : nil)
+                                .environment(\.setDetailDockHidden, { id, hidden in
+                                    if hidden { dockHidingDetails[section, default: []].insert(id) }
+                                    else { dockHidingDetails[section]?.remove(id) }
+                                })
                                 .id(stackIdentity(section))
                                 .opacity(current == section ? 1 : 0)
                                 .disabled(current != section || sourcePanelBlocksInput)
@@ -117,7 +129,6 @@ struct LocalAppNavigation: View {
                             }
                         }
                     }
-                    .environment(\.localDockTop, keyboardVisible ? nil : viewport.frame(in: .global).maxY - dockInset)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .overlay(alignment: .bottom) {
                         WithPerceptionTracking {
@@ -196,6 +207,14 @@ struct LocalAppNavigation: View {
             .fullScreenCover(isPresented: Binding(get: { store.music.presentsPlayer }, set: { store.music.presentsPlayer = $0 })) {
                 MusicNowPlayingScreen().environment(store)
             }
+        }
+    }
+
+    private func stackResetID(for section: AppSection) -> UUID? {
+        switch section {
+        case .home: homeResetID
+        case .history: journalResetID
+        default: nil
         }
     }
 
@@ -508,7 +527,10 @@ struct LocalAppNavigation: View {
     private func selectSection(_ section: AppSection) {
         homeTaps.reset(); pendingHomeNavigation = false; homeNotice = nil
         restoredDestination = true
-        guard current != section else { return }
+        guard current != section else {
+            if section == .history { journalResetID = UUID() }
+            return
+        }
         store.cancelResume()
         visited.insert(section)
         store.section = section

@@ -16,7 +16,6 @@ struct JournalTrackedWork: Identifiable, Sendable {
     var poster: URL? { latest?.context.poster ?? saved?.poster }
     var posterHeaders: [String: String] { latest?.context.posterHeaders ?? saved?.posterHeaders ?? [:] }
     var year: String? { latest?.context.year ?? saved?.year }
-    var catalogKey: String { Self.catalogKey(origin: origin, source: sourceKey, video: videoID) }
     var matchKey: String {
         TMDBMatchStore.key(source: PosterPresentation.matchSourceIdentity(origin: origin, sourceKey: sourceKey), video: videoID)
     }
@@ -50,6 +49,92 @@ struct JournalTrackedWork: Identifiable, Sendable {
     }
 }
 
+struct JournalSources: Equatable, Sendable {
+    struct CatalogSource: Equatable, Sendable {
+        let key: String
+        let origin: URL
+        let isBuiltIn: Bool
+    }
+
+    let scope: String?
+    let catalog: [CatalogSource]
+    let enabledOrigins: Set<URL>
+}
+
+struct JournalLibraryInput: Equatable, Sendable {
+    let entries: [PlaybackHistoryEntry]
+    let favorites: [FavoriteItem]
+    let sources: JournalSources
+    private struct Source: Hashable {
+        let key: String
+        let origin: URL
+    }
+
+    nonisolated func library() async throws -> JournalLibrary {
+        try Task.checkCancellation()
+        var result = JournalLibrary(sources: sources)
+        guard !entries.isEmpty || !favorites.isEmpty else { return result }
+        var available = Set<Source>()
+        var builtIns = Set<Source>()
+        for site in sources.catalog {
+            try Task.checkCancellation()
+            available.insert(Source(key: site.key, origin: PlaybackHistoryContext.sourceIdentity(site.origin)))
+            if site.isBuiltIn { builtIns.insert(Source(key: site.key, origin: site.origin)) }
+        }
+        func sourceEnabled(_ key: String, origin: URL) -> Bool {
+            LocalMediaLibrary.isLocalSource(key) || key == CloudFiles.sourceKey ||
+                sources.enabledOrigins.contains(PlaybackHistoryContext.sourceIdentity(origin)) || builtIns.contains(Source(key: key, origin: origin))
+        }
+        let visible = try entries.filter { entry in
+            try Task.checkCancellation()
+            return entry.context.libraryScope == sources.scope && sourceEnabled(entry.context.sourceKey, origin: entry.context.origin)
+        }
+        result.works = JournalTrackedWork.history(visible)
+        let indexed = Dictionary(uniqueKeysWithValues: result.works.map { ($0.id, $0) })
+        var trackedIDs = Set(indexed.keys)
+        result.tracked = result.works
+        for saved in Favorites.titleVideos(in: favorites) {
+            try Task.checkCancellation()
+            let work = JournalTrackedWork.favorite(saved, indexed: indexed, scope: sources.scope)
+            if work.latest == nil {
+                let isLocal = LocalMediaLibrary.isLocalSource(saved.sourceKey)
+                let identity = PlaybackHistoryContext.sourceIdentity(saved.origin)
+                let hasSite = saved.sourceKey != CloudFiles.sourceKey && sourceEnabled(saved.sourceKey, origin: saved.origin) &&
+                    available.contains(Source(key: saved.sourceKey, origin: identity))
+                guard hasSite || (isLocal && saved.origin == LocalMediaLibrary.origin &&
+                                  LocalMediaLibrary.shared.record(sourceKey: saved.sourceKey, id: saved.videoID) != nil) else { continue }
+                result.later.append(work)
+                if trackedIDs.insert(work.id).inserted { result.tracked.append(work) }
+            }
+            result.favorites.append(work)
+        }
+        var days = Set<String>()
+        for entry in visible {
+            try Task.checkCancellation()
+            if entry.watchActivity == nil { result.hasLegacyProgress = true }
+            for (day, seconds) in entry.watchActivity?.days ?? [:] where seconds.isFinite && seconds > 0 {
+                days.insert(day)
+                result.seconds += seconds
+            }
+        }
+        result.days = days.count
+        result.trackedIDs = result.tracked.map(\.id)
+        return result
+    }
+}
+
+struct JournalLibrary: Sendable {
+    var sources: JournalSources?
+    var hasLegacyProgress = false
+    var works: [JournalTrackedWork] = []
+    var favorites: [JournalTrackedWork] = []
+    var later: [JournalTrackedWork] = []
+    var tracked: [JournalTrackedWork] = []
+    var trackedIDs: [String] = []
+    var seconds: Double = 0
+    var days = 0
+}
+
 struct JournalScheduledEpisode: Identifiable {
     let work: JournalTrackedWork
     let date: String
@@ -60,8 +145,27 @@ struct JournalScheduledEpisode: Identifiable {
 }
 
 @MainActor @Perceptible final class WatchingJournalSchedule {
-    private(set) var details: [String: TMDBMatch.Details] = [:]
-    private(set) var matches: [String: TMDBMatch.Match] = [:]
+    private struct TitleSchedule: Sendable {
+        let details: TMDBMatch.Details
+        var airings: [String: [(season: Int, number: Int)]] = [:]
+
+        init(_ details: TMDBMatch.Details) {
+            self.details = details
+            guard details.mediaType == .tv else { return }
+            if let season = details.season, season.number > 0 {
+                for episode in season.episodes where episode.number > 0 {
+                    if let day = episode.airDate { airings[day, default: []].append((season.number, episode.number)) }
+                }
+            }
+            if let next = details.nextEpisode, next.season > 0, next.number > 0 {
+                airings[next.date, default: []].append((next.season, next.number))
+            }
+        }
+    }
+
+    private var titles: [String: TitleSchedule] = [:]
+    private var matches: [String: TMDBMatch.Match] = [:]
+    func details(for work: JournalTrackedWork) -> TMDBMatch.Details? { titles[work.id]?.details }
     private(set) var loading = false
     private(set) var failed = Set<String>()
     @PerceptionIgnored private var loadID = UUID()
@@ -73,80 +177,86 @@ struct JournalScheduledEpisode: Identifiable {
         let id: Int
         let season: Int?
     }
-    private struct Response: Sendable {
-        let request: Request
-        let details: TMDBMatch.Details?
+    private enum Response: Sendable {
+        case unchanged
+        case updated(Request, TitleSchedule)
+        case failed(String)
     }
 
-    /// Only confirmed source/video matches supply airing dates. A similar title cannot silently
-    /// become a different show, and a user's "none of these" choice is respected.
+    private struct CachedSchedule: Sendable {
+        var titles: [String: TitleSchedule] = [:]
+        var matches: [String: TMDBMatch.Match] = [:]
+        var requests: [Request] = []
+    }
+
+    private nonisolated static func cachedSchedule(_ works: [JournalTrackedWork]) async throws -> CachedSchedule {
+        var cache = CachedSchedule()
+        for work in works {
+            try Task.checkCancellation()
+            let key = work.matchKey
+            let choice = await TMDBMatchStore.shared.choice(for: key)
+            if case .none? = choice { continue }
+            let answer = await TMDBMatchStore.shared.calendarMatch(for: key)
+            try Task.checkCancellation()
+            if let answer, answer.status == .matched, let cached = answer.details {
+                cache.titles[work.id] = TitleSchedule(cached)
+                cache.matches[work.id] = answer.match
+            }
+            if case .work(let type, let id, let season)? = choice {
+                cache.requests.append(Request(key: work.id, matchKey: key, type: type, id: id, season: season))
+            } else if let match = answer?.match, answer?.status == .matched {
+                cache.requests.append(Request(key: work.id, matchKey: key, type: match.mediaType, id: match.id, season: match.season))
+            }
+        }
+        return cache
+    }
+
     func load(_ works: [JournalTrackedWork]) async {
         let active = UUID()
         loadID = active
-        loading = true
+        loading = !works.isEmpty
         failed.removeAll()
         defer { if loadID == active { loading = false } }
-        let present = Set(works.map(\.id))
-        details = details.filter { present.contains($0.key) }
-        matches = matches.filter { present.contains($0.key) }
-        var requests: [Request] = []
-        for work in works {
-            guard !Task.isCancelled else { return }
-            let key = work.matchKey
-            let choice = await TMDBMatchStore.shared.choice(for: key)
-            if case .none? = choice { details[work.id] = nil; matches[work.id] = nil; continue }
-            let answer = await TMDBMatchStore.shared.calendarMatch(for: key)
-            guard !Task.isCancelled else { return }
-            if let answer, answer.status == .matched, let cached = answer.details {
-                details[work.id] = cached
-                matches[work.id] = answer.match
-            } else {
-                details[work.id] = nil
-                matches[work.id] = nil
-            }
-            if case .work(let type, let id, let season)? = choice {
-                requests.append(Request(key: work.id, matchKey: key, type: type, id: id, season: season))
-            } else if let match = answer?.match, answer?.status == .matched {
-                requests.append(Request(key: work.id, matchKey: key, type: match.mediaType, id: match.id, season: match.season))
-            }
-        }
+        guard let cache = try? await Self.cachedSchedule(works), !Task.isCancelled, loadID == active else { return }
+        titles = cache.titles
+        matches = cache.matches
         await withTaskGroup(of: Response.self) { group in
-            var remaining = requests.makeIterator()
+            var remaining = cache.requests.makeIterator()
             func enqueue(_ request: Request) {
+                let cached = cache.titles[request.key]?.details
                 group.addTask {
-                    let value = try? await TMDBMatch.details(request.type, id: request.id, season: request.season)
-                    return Response(request: request, details: value)
+                    guard let value = try? await TMDBMatch.details(request.type, id: request.id, season: request.season)
+                    else { return .failed(request.key) }
+                    if value == cached { return .unchanged }
+                    return .updated(request, TitleSchedule(value))
                 }
             }
             for _ in 0..<4 { if let request = remaining.next() { enqueue(request) } }
             for await response in group {
-                guard !Task.isCancelled else { group.cancelAll(); return }
-                if let value = response.details {
-                    details[response.request.key] = value
-                    _ = await TMDBMatchStore.shared.update(value, for: response.request.matchKey)
-                } else { failed.insert(response.request.key) }
+                guard !Task.isCancelled, loadID == active else { group.cancelAll(); return }
+                switch response {
+                case .unchanged: break
+                case .updated(let request, let title):
+                    titles[request.key] = title
+                    _ = await TMDBMatchStore.shared.update(title.details, for: request.matchKey)
+                case .failed(let key): failed.insert(key)
+                }
                 if let request = remaining.next() { enqueue(request) }
             }
         }
     }
 
-    func episodes(_ works: [JournalTrackedWork], on date: String? = nil) -> [JournalScheduledEpisode] {
+    func episodes(_ works: [JournalTrackedWork], on days: Set<String>) -> [JournalScheduledEpisode] {
         var seen = Set<String>()
         var result: [JournalScheduledEpisode] = []
         for work in works {
-            guard let details = details[work.id], details.mediaType == .tv else { continue }
-            func append(day: String, season: Int, number: Int) {
-                guard (date == nil || date == day), JournalCalendarDates.date(day) != nil,
-                      season > 0, number > 0,
-                      seen.insert("\(details.id)|\(day)|\(season)|\(number)").inserted else { return }
-                result.append(JournalScheduledEpisode(work: work, date: day, season: season, number: number))
-            }
-            if let season = details.season {
-                for episode in season.episodes {
-                    if let day = episode.airDate { append(day: day, season: season.number, number: episode.number) }
+            guard let title = titles[work.id] else { continue }
+            for day in days {
+                for episode in title.airings[day] ?? [] {
+                    guard seen.insert("\(title.details.id)|\(day)|\(episode.season)|\(episode.number)").inserted else { continue }
+                    result.append(JournalScheduledEpisode(work: work, date: day, season: episode.season, number: episode.number))
                 }
             }
-            if let next = details.nextEpisode { append(day: next.date, season: next.season, number: next.number) }
         }
         return result.sorted {
             if $0.date != $1.date { return $0.date < $1.date }
@@ -159,7 +269,7 @@ struct JournalScheduledEpisode: Identifiable {
         guard let entry = work.latest else { return ("尚未开始观看", 0) }
         if entry.context.readingProgress != nil { return (HistoryFormat.status(entry), entry.progress) }
         let parsed = LocalDetailEpisodeNumbers.numbers(entry.context.episodeName)
-        if let detail = details[work.id], detail.mediaType == .tv, let episode = parsed.episode {
+        if let detail = details(for: work), detail.mediaType == .tv, let episode = parsed.episode {
             let season = parsed.season ?? matches[work.id]?.season ?? detail.season?.number ?? 1
             let count = detail.seasons.first { $0.number == season }?.episodeCount ?? detail.season?.episodes.count ?? 0
             if matches[work.id]?.numbering != .absolute, count > 0, episode > 0, episode <= count {

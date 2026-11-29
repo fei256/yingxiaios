@@ -2323,6 +2323,8 @@ struct VideoDetailView: View {
     @Environment(\.isLocalPageActive) private var localPageActive
     @Environment(\.localDockInset) private var localDockInset
     @Environment(\.dynamicTypeSize) private var detailTypeSize
+    @Environment(\.setDetailDockHidden) private var setDetailDockHidden
+    @State private var detailDockID = UUID()
     /// The source's config center, open in the app (`ConfigCenterView`).
     @State private var showsConfigCenter = false
     #endif
@@ -2431,6 +2433,8 @@ struct VideoDetailView: View {
             .toolbar(.visible, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
+            .onAppear { setDetailDockHidden?(detailDockID, true) }
+            .onDisappear { setDetailDockHidden?(detailDockID, false) }
             #else
             .screenTitle(video.name)
             #endif
@@ -3073,6 +3077,7 @@ struct VideoDetailView: View {
                                 } else if let error { errorCard(error).padding(.top, 12) }
                                 else { DetailSkeleton() }
                             }
+                            .padding(.top, geometry.size.height * 0.20)
                             .padding(.horizontal, 20).padding(.bottom, 40)
                             .background {
                                 GeometryReader { position in

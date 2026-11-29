@@ -20,7 +20,7 @@ struct PlaybackHistoryView: View {
 
     var body: some View {
         #if os(iOS)
-        WatchingJournalView().historyDetailsDestination()
+        WatchingJournalView()
         #else
         WithPerceptionTracking {
             ScrollView {

@@ -5,9 +5,28 @@ import TVCore
 #if os(iOS)
 struct WatchingJournalView: View {
     @Environment(Store.self) private var store
+    @Environment(\.isLocalPageActive) private var pageActive
+    @State private var library = JournalLibrary()
+
+    var body: some View {
+        WithPerceptionTracking {
+            let input = pageActive ? store.journalLibraryInput : nil
+            let currentLibrary = input == nil || input?.sources == library.sources ? library : JournalLibrary()
+            WatchingJournalContent(library: currentLibrary)
+                .task(id: input) {
+                    guard let input, let updated = try? await input.library(), !Task.isCancelled else { return }
+                    library = updated
+                }
+        }
+    }
+}
+
+private struct WatchingJournalContent: View {
+    let library: JournalLibrary
+    @Environment(Store.self) private var store
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.isLocalPageActive) private var pageActive
-    @Environment(\.openHistoryDetails) private var openDetails
+    @Environment(\.openRoute) private var openRoute
     @Environment(\.scenePhase) private var scenePhase
     @State private var schedule = WatchingJournalSchedule()
     @State private var selectedDate = Date()
@@ -17,43 +36,30 @@ struct WatchingJournalView: View {
     @State private var refresh = 0
     @State private var today = Date()
 
-    private var entries: [PlaybackHistoryEntry] { store.visibleHistory }
-    private var works: [JournalTrackedWork] { JournalTrackedWork.history(entries) }
-    private var favorites: [JournalTrackedWork] {
-        let indexed = Dictionary(uniqueKeysWithValues: works.map { ($0.catalogKey, $0) })
-        return store.favorites.titleVideos.map { JournalTrackedWork.favorite($0, indexed: indexed, scope: store.historyScope) }
-            .filter { $0.latest != nil || store.historyClient($0.routeEntry) != nil }
-    }
     private var watching: [JournalTrackedWork] {
-        works.filter { work in
+        library.works.filter { work in
             guard let entry = work.latest else { return false }
             if !entry.completed { return true }
-            return schedule.details[work.id]?.mediaType == .tv && schedule.progress(work).fraction < 1
+            return schedule.details(for: work)?.mediaType == .tv && schedule.progress(work).fraction < 1
         }
-    }
-    private var later: [JournalTrackedWork] { favorites.filter { $0.latest == nil } }
-    private var tracked: [JournalTrackedWork] {
-        var seen = Set<String>()
-        return (works + later).filter { seen.insert($0.id).inserted }
     }
     private func libraryWorks(for section: JournalLibrarySection) -> [JournalTrackedWork] {
         switch section {
-        case .history: works
+        case .history: library.works
         case .watching: watching
-        case .favorites: favorites
-        case .later: later
+        case .favorites: library.favorites
+        case .later: library.later
         }
     }
     private var canInteract: Bool { isEnabled && pageActive && store.section == .history }
-    private var requestKey: String {
-        "\(pageActive)|\(store.historyScope ?? "")|\(refresh)|" + tracked.map(\.id).joined(separator: "|")
+    private struct ScheduleRequest: Equatable {
+        let scope: String?
+        let workIDs: [String]
+        let refresh: Int
     }
-    private var activity: [String: Double] {
-        entries.reduce(into: [:]) { result, entry in
-            for (day, seconds) in entry.watchActivity?.days ?? [:] where seconds.isFinite && seconds > 0 {
-                result[day, default: 0] += seconds
-            }
-        }
+    private var requestKey: ScheduleRequest? {
+        guard pageActive, let sources = library.sources else { return nil }
+        return ScheduleRequest(scope: sources.scope, workIDs: library.trackedIDs, refresh: refresh)
     }
     var body: some View {
         WithPerceptionTracking {
@@ -64,10 +70,14 @@ struct WatchingJournalView: View {
                         if let error = store.playbackHistory.persistenceError {
                             StatusNotice(text: L10n.text("Unable to save playback history: %@", error))
                         }
-                        JournalOverviewCard(seconds: activity.values.reduce(0, +), days: activity.count,
-                                            counts: [.history: works.count, .favorites: favorites.count,
-                                                     .later: later.count, .watching: watching.count])
-                        calendarPanel
+                        if library.sources == nil {
+                            ProgressView("正在读取观影记录…")
+                        } else {
+                            JournalOverviewCard(seconds: library.seconds, days: library.days,
+                                                counts: [.history: library.works.count, .favorites: library.favorites.count,
+                                                         .later: library.later.count, .watching: watching.count])
+                            calendarPanel
+                        }
                     }
                     .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 108)
                     .frame(maxWidth: 900).frame(maxWidth: .infinity)
@@ -97,9 +107,9 @@ struct WatchingJournalView: View {
             }
             .disabled(!canInteract)
             .task(id: requestKey) {
-                guard pageActive else { return }
+                guard requestKey != nil else { return }
                 today = Date()
-                await schedule.load(tracked)
+                await schedule.load(library.tracked)
             }
             .appOnChange(of: scenePhase) { _, phase in
                 if phase == .active { today = Date(); refresh += 1 }
@@ -109,7 +119,7 @@ struct WatchingJournalView: View {
             .confirmationDialog("清空当前显示的观看记录？", isPresented: $confirmsClear, titleVisibility: .visible) {
                 Button("清空观看记录", role: .destructive) {
                     guard canInteract else { return }
-                    store.playbackHistory.remove(Set(entries.map(\.id)))
+                    store.playbackHistory.remove(Set(store.visibleHistory.map(\.id)))
                 }
                 Button("取消", role: .cancel) {}
             }
@@ -138,7 +148,7 @@ struct WatchingJournalView: View {
             Menu {
                 Button(editing ? "完成编辑" : "编辑观看记录", systemImage: editing ? "checkmark" : "slider.horizontal.3") { editing.toggle() }
                 Button("清空观看记录", systemImage: "trash", role: .destructive) { confirmsClear = true }
-                    .disabled(entries.isEmpty)
+                    .disabled(library.works.isEmpty)
             } label: {
                 Label(editing ? "完成" : "编辑", systemImage: "slider.horizontal.3").font(.subheadline)
                     .padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
@@ -148,8 +158,11 @@ struct WatchingJournalView: View {
     }
 
     private var calendarPanel: some View {
-        let episodes = schedule.episodes(tracked, on: JournalCalendarDates.key(selectedDate))
-        let marked = Set(schedule.episodes(tracked).map(\.date))
+        let day = JournalCalendarDates.key(selectedDate)
+        let week = Set(JournalCalendarDates.week(containing: selectedDate).map(JournalCalendarDates.key))
+        let weeklyEpisodes = schedule.episodes(library.tracked, on: week)
+        let episodes = weeklyEpisodes.filter { $0.date == day }
+        let marked = Set(weeklyEpisodes.map(\.date))
         return JournalPanel {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
@@ -184,7 +197,7 @@ struct WatchingJournalView: View {
                         Button("重试") { refresh += 1 }.font(.caption).frame(minHeight: 44)
                     }
                 }
-                if !tracked.isEmpty, tracked.contains(where: { schedule.details[$0.id] == nil }) {
+                if library.tracked.contains(where: { schedule.details(for: $0) == nil }) {
                     Text("部分剧集还没有排期，可从观影时光打开作品详情。")
                         .font(.caption2).foregroundStyle(.white.opacity(0.45))
                 }
@@ -195,7 +208,7 @@ struct WatchingJournalView: View {
     private func libraryPanel(_ section: JournalLibrarySection) -> some View {
         let libraryWorks = self.libraryWorks(for: section)
         return JournalPanel {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 HStack {
                     Text(section == .history ? "最近观看" : section.title).font(.headline)
                     Spacer()
@@ -212,7 +225,7 @@ struct WatchingJournalView: View {
                         }
                     }
                 }
-                if entries.contains(where: { $0.watchActivity == nil }) {
+                if library.hasLegacyProgress {
                     Text("已有观看进度已保留，旧记录不补算观看时长。").font(.caption2).foregroundStyle(.white.opacity(0.43))
                 }
             }
@@ -220,7 +233,7 @@ struct WatchingJournalView: View {
     }
 
     private func showRow(_ work: JournalTrackedWork, airing: JournalScheduledEpisode? = nil, section: JournalLibrarySection = .history) -> some View {
-        let details = schedule.details[work.id]
+        let details = schedule.details(for: work)
         let progress = schedule.progress(work)
         return HStack(alignment: .top, spacing: 14) {
             Button { reveal(work) } label: {
@@ -267,8 +280,8 @@ struct WatchingJournalView: View {
     }
     private func reveal(_ work: JournalTrackedWork) {
         guard canInteract else { return }
-        if let client = store.historyClient(work.routeEntry), let openDetails {
-            openDetails(Route { AnyView(VideoDetailView(video: work.routeEntry.listVideo, client: client)) })
+        if let openRoute, let client = store.historyClient(work.routeEntry) {
+            openRoute(Route { AnyView(VideoDetailView(video: work.routeEntry.listVideo, client: client)) })
         } else if work.latest != nil { resume(work) }
         else { store.searchVideos(work.title) }
     }

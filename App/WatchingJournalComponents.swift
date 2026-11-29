@@ -64,7 +64,10 @@ struct JournalPanel<Content: View>: View {
                                               startPoint: .leading, endPoint: .trailing))
                 } else { shape.fill(Color(red: 0.075, green: 0.091, blue: 0.12).opacity(0.86)) }
             }
-            .overlay { RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(.white.opacity(0.035), lineWidth: 1) }
+            .overlay {
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(.white.opacity(0.035), lineWidth: 1).allowsHitTesting(false)
+            }
     }
 }
 
@@ -141,7 +144,10 @@ struct JournalWeekStrip: View {
                             .frame(width: 4, height: 4).accessibilityHidden(true)
                     }.frame(width: max(44, (geometry.size.width - 24) / 7), height: 68).contentShape(Rectangle())
                         .background(picked ? Color.black.opacity(0.28) : .clear, in: RoundedRectangle(cornerRadius: 14))
-                        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(picked ? .white.opacity(0.065) : .clear, lineWidth: 1) }
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14)
+                                .strokeBorder(picked ? .white.opacity(0.065) : .clear, lineWidth: 1).allowsHitTesting(false)
+                        }
                 }.buttonStyle(.plain).accessibilityIdentifier("journal.day.\(JournalCalendarDates.key(date))")
                     .accessibilityLabel("\(JournalCalendarDates.key(date))，\(JournalCalendarDates.weekday(date))")
                     .accessibilityAddTraits(picked ? .isSelected : [])
