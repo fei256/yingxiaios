@@ -85,6 +85,16 @@ final class AetherPlaybackTests: XCTestCase {
         try await until("Attached font never became available after playback started", timeout: 55) {
             UIFont(name: "YingxiaFixture-Regular", size: 16) != nil
         }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 64)).image { drawing in
+            UIColor.red.setFill()
+            drawing.fill(CGRect(x: 0, y: 44, width: 96, height: 20))
+        }
+        player.setPiPActive(true)
+        defer { player.setPiPActive(false) }
+        XCTAssertTrue(player.needsSoftwarePiPOverlay)
+        player.setSoftwarePiPOverlay(try XCTUnwrap(image.cgImage), window: 0...14)
+        player.play(rate: 1)
+        try await until("No software frame received the supplied PiP overlay") { player.compositedPiPFrames > 0 }
     }
 
     func testPackagedFilterRegistry() throws {

@@ -314,6 +314,11 @@ public final class AetherPlayback: NSObject {
         surface.contentMode = mode
         engine.videoGravity = mode == .scaleAspectFill ? .resizeAspectFill : mode == .scaleToFill ? .resize : .resizeAspect
     }
+    public var compositedPiPFrames: Int { engine.hostPiPOverlayFrames }
+    public var needsSoftwarePiPOverlay: Bool { engine.pictureInPictureActive && engine.videoRoute == .software }
+    public func setSoftwarePiPOverlay(_ image: CGImage?, window: ClosedRange<Double>) {
+        engine.setSoftwarePiPOverlay(image, window: window)
+    }
     public func retainPiPSurface() {
         guard let host = surface.superview, let window = host.window, host !== window else { return }
         let frame = surface.convert(surface.bounds, to: window)

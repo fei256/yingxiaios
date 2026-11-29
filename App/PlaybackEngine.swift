@@ -209,6 +209,8 @@ struct PlaybackChapter: Identifiable, Equatable {
     var onReopenRequested: (() -> Void)?
     private(set) var renderingRevision = UUID()
     var renderView: UIView? { externalHost == nil ? backendView : nil }
+    @PerceptionIgnored private var pipSubtitleRenderer: PictureInPictureSubtitleRenderer?
+    var needsSoftwarePiPOverlay: Bool { aether?.needsSoftwarePiPOverlay == true }
     var pipController: AVPictureInPictureController? { aether?.pipController }
     var pictureInPictureActive: Bool { pipController?.isPictureInPictureActive == true }
     var inputRevision: UUID { openID }
@@ -464,6 +466,7 @@ struct PlaybackChapter: Identifiable, Equatable {
         currentSeek = nil; pendingSeek = nil; seekSequence += 1; renderingTimeline &+= 1
         observedPiP = nil
         nextPlaybackInfoSample = 0
+        pipSubtitleRenderer = nil
         canSelectSoftware = false
         videoBitDepth = nil
         mediaID = nil; position = 0; duration = 0; bufferedPosition = 0
@@ -521,7 +524,26 @@ struct PlaybackChapter: Identifiable, Equatable {
     }
 
     func retainPictureInPictureSource() { aether?.retainPiPSurface() }
-    func setPictureInPictureActive(_ active: Bool) { aether?.setPiPActive(active) }
+    func setPictureInPictureActive(_ active: Bool) {
+        aether?.setPiPActive(active)
+        if !active { pipSubtitleRenderer = nil }
+    }
+
+    func updatePiPSubtitles(primary: PlayerSubtitlePresentation, secondary: PlayerSubtitlePresentation) {
+        guard let player = aether, player.needsSoftwarePiPOverlay else { return }
+        let now = player.sourceTime
+        let size = player.size
+        guard now.isFinite, size.width > 0, size.height > 0 else { return }
+        let scale = min(1, 960 / size.width, 540 / size.height)
+        let canvas = CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+        let renderer = pipSubtitleRenderer ?? PictureInPictureSubtitleRenderer()
+        pipSubtitleRenderer = renderer
+        let image = renderer.image(primary: primary, secondary: secondary, style: SubtitleStyle.load(), size: canvas)
+        // Frame PTS and player.sourceTime share the source axis. Expire snapshots across seeks or a paused host.
+        let end = min(primary.styledParts.map { now + $0.end - primary.sourceTime }.filter { $0 > now }.min() ?? .infinity,
+                      secondary.styledParts.map { now + $0.end - secondary.sourceTime }.filter { $0 > now }.min() ?? .infinity)
+        player.setSoftwarePiPOverlay(image, window: (now - 0.15)...min(now + 1, end))
+    }
     func preparePictureInPicture() { aether?.updatePiPController() }
 
     func setMuted(_ value: Bool) { muted = value; aether?.setVolume(value || audioOff ? 0 : volume) }

@@ -140,16 +140,7 @@ struct MobilePlayerView: View {
                         // Across the whole width, but below the Dynamic Island and above the home indicator when upright.
                         .playerBleed(!inline, edges: .horizontal)
                 }
-                let external = session.externalSubtitles.document != nil
-                let primary = PlayerSubtitlePresentation(lines: session.subtitles.lines,
-                    styledParts: external ? session.subtitles.styledParts : session.engine.subtitleStyledParts,
-                    sourceTime: external ? session.subtitles.styledSourceTime : session.engine.subtitleSourceTime,
-                    bitmaps: session.engine.subtitleBitmaps)
-                let usesAI = !session.aiSubtitles.lines.isEmpty
-                let secondary = PlayerSubtitlePresentation(lines: usesAI ? session.aiSubtitles.lines : session.engine.secondarySubtitleLines,
-                    styledParts: usesAI ? [] : session.engine.secondarySubtitleStyledParts,
-                    sourceTime: session.engine.secondarySubtitleSourceTime,
-                    bitmaps: usesAI ? [] : session.engine.secondarySubtitleBitmaps)
+                let (primary, secondary) = session.subtitlePresentations
                 PlayerCombinedSubtitleOverlay(primary: primary, secondary: secondary,
                     pictureSize: session.engine.presentationSize, fills: fillsScreen, videoAspect: videoAspect).playerBleed(!inline)
                 // The artwork dissolves into the first frame.

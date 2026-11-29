@@ -61,6 +61,16 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
     private let lock = NSLock()
     private var cues: [SubtitleCue] = []
     private var enabled = false
+    private var hostFrames = 0
+    var hostOverlayFrameCount: Int { lock.withLock { hostFrames } }
+    private var hostOverlay: (image: CIImage?, window: ClosedRange<Double>)?
+
+    func setHostOverlay(_ image: CGImage?, window: ClosedRange<Double>) {
+        let overlay = image.map { CIImage(cgImage: $0) }
+        lock.lock()
+        if enabled { hostOverlay = (overlay, window) }
+        lock.unlock()
+    }
     /// Cache key of the overlay currently rendered (active cue ids); nil = no overlay cached.
     private var cachedCueIDs: [Int]?
     private var cachedOverlay: CIImage?
@@ -75,6 +85,7 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         lock.lock()
         self.cues = cues
         self.enabled = enabled
+        if !enabled { hostOverlay = nil }
         lock.unlock()
     }
 
@@ -83,17 +94,26 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         lock.lock()
         let enabled = self.enabled
         let cues = self.cues
+        let hostOverlay = self.hostOverlay
         lock.unlock()
         guard enabled else { return buffer }
 
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        if let hostOverlay {
+            guard hostOverlay.window.contains(ptsSeconds), let image = hostOverlay.image else { return buffer }
+            let scaled = image.transformed(by: CGAffineTransform(scaleX: CGFloat(width) / image.extent.width,
+                                                                 y: CGFloat(height) / image.extent.height))
+            let output = blend(scaled, over: buffer, width: width, height: height)
+            if output !== buffer { lock.withLock { hostFrames &+= 1 } }
+            return output
+        }
         let active = Self.activeCues(in: cues, at: ptsSeconds)
         guard !active.isEmpty else {
             lock.lock(); cachedCueIDs = nil; cachedOverlay = nil; lock.unlock()
             return buffer
         }
 
-        let width = CVPixelBufferGetWidth(buffer)
-        let height = CVPixelBufferGetHeight(buffer)
         let overlay: CIImage
         lock.lock()
         let cacheHit = cachedCueIDs == active.map(\.id) ? cachedOverlay : nil
@@ -112,6 +132,10 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
             lock.unlock()
         }
 
+        return blend(overlay, over: buffer, width: width, height: height)
+    }
+
+    private func blend(_ overlay: CIImage, over buffer: CVPixelBuffer, width: Int, height: Int) -> CVPixelBuffer {
         guard let output = dequeueBuffer(width: width, height: height, pixelFormat: CVPixelBufferGetPixelFormatType(buffer)) else {
             logFailureOnce("pool exhausted")
             return buffer
@@ -350,6 +374,7 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
     func reset() {
         lock.lock()
         cues = []
+        hostOverlay = nil
         enabled = false
         cachedCueIDs = nil
         cachedOverlay = nil

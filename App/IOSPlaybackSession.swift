@@ -450,10 +450,27 @@ private final class AudioServiceObservation: @unchecked Sendable {
             self.keepPausedAfterRestore = false
         }
     }
+    var subtitlePresentations: (PlayerSubtitlePresentation, PlayerSubtitlePresentation) {
+        let external = externalSubtitles.document != nil
+        let primary = PlayerSubtitlePresentation(lines: subtitles.lines,
+            styledParts: external ? subtitles.styledParts : engine.subtitleStyledParts,
+            sourceTime: external ? subtitles.styledSourceTime : engine.subtitleSourceTime,
+            bitmaps: engine.subtitleBitmaps)
+        let usesAI = !aiSubtitles.lines.isEmpty
+        let secondary = PlayerSubtitlePresentation(lines: usesAI ? aiSubtitles.lines : engine.secondarySubtitleLines,
+            styledParts: usesAI ? [] : engine.secondarySubtitleStyledParts,
+            sourceTime: engine.secondarySubtitleSourceTime,
+            bitmaps: usesAI ? [] : engine.secondarySubtitleBitmaps)
+        return (primary, secondary)
+    }
     private func updateSubtitles() {
         subtitles.updatePlayback(lines: engine.subtitleLines, pictureSize: engine.presentationSize)
         subtitles.advance(to: engine.displayPosition)
         aiSubtitles.tick()
+        if engine.needsSoftwarePiPOverlay {
+            let (primary, secondary) = subtitlePresentations
+            engine.updatePiPSubtitles(primary: primary, secondary: secondary)
+        }
     }
     func prioritizeStartupWork(_ kind: PlaybackStartupWork.Kind) { startupWork.request(kind) }
 

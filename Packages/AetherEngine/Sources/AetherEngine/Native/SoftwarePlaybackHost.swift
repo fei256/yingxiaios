@@ -93,6 +93,12 @@ final class SoftwarePlaybackHost {
     var displayLayer: AVSampleBufferDisplayLayer { renderer.displayLayer }
 
     /// SW-PiP Phase C: engine-fed cue mirror + PiP gate for the renderer's frame compositor.
+    var hostOverlayFrameCount: Int { renderer.subtitleCompositor.hostOverlayFrameCount }
+
+    func setPiPOverlay(_ image: CGImage?, window: ClosedRange<Double>) {
+        renderer.subtitleCompositor.setHostOverlay(image, window: window)
+    }
+
     func updateSubtitleCompositor(cues: [SubtitleCue], enabled: Bool) {
         renderer.subtitleCompositor.update(cues: cues, enabled: enabled)
     }

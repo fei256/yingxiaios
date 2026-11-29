@@ -4667,6 +4667,12 @@ public final class AetherEngine: ObservableObject {
         }
     }
 
+    public var hostPiPOverlayFrames: Int { softwareHost?.hostOverlayFrameCount ?? 0 }
+    public func setSoftwarePiPOverlay(_ image: CGImage?, window: ClosedRange<Double>) {
+        guard pictureInPictureActive, playbackBackend == .software else { return }
+        softwareHost?.setPiPOverlay(image, window: window)
+    }
+
     // MARK: - Transport
 
     /// Current transport owner. Priority: audio-AVPlayer -> FFmpeg audio -> software -> native.
