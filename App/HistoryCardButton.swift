@@ -25,7 +25,6 @@ private struct HistoryCardTouchSurface: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
-        view.accessibilityIdentifier = "YingxiaHistoryTouchSurfaceProbe71"
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.held(_:)))
         hold.minimumPressDuration = 0.5
         hold.allowableMovement = 10
