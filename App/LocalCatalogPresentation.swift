@@ -95,6 +95,7 @@ struct LocalSourcePanelTile: View {
 struct LocalSitePosterCard: View {
     let video: Video
     let landscape: Bool
+    var titleLines = 1
     private var badges: SourcePosterBadges {
         SourcePosterBadges(year: video.year, category: video.category, remarks: video.remarks)
     }
@@ -109,7 +110,8 @@ struct LocalSitePosterCard: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 Text(video.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(titleLines, reservesSpace: true).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }.contentShape(Rectangle())
         }
     }

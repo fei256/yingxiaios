@@ -7,12 +7,42 @@ import SwiftUI
     }
     var body: some Scene {
         WindowGroup {
-            if CommandLine.arguments.contains("episodeHeader") {
+            if CommandLine.arguments.contains("historyCard") {
+                HistoryCardHarness()
+            } else if CommandLine.arguments.contains("episodeHeader") {
                 EpisodeHeaderHarness().preferredColorScheme(.dark)
             } else {
                 DetailHarness().preferredColorScheme(.dark)
                     .environment(\.dynamicTypeSize, CommandLine.arguments.contains("accessibility") ? .accessibility3 : .large)
             }
+        }
+    }
+}
+
+private struct HistoryCardHarness: View {
+    @State private var actionsShown = false
+    @State private var playCount = 0
+
+    var body: some View {
+        VStack {
+            ScrollView(.horizontal) {
+                HStack {
+                    HistoryCardButton(actionsShown: $actionsShown, resume: { playCount += 1 }) {
+                        VStack(alignment: .leading) {
+                            Rectangle().fill(.blue).frame(width: 120, height: 180)
+                            Text("凡人修仙传")
+                            Text("第 3 集")
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("history.card")
+                    Color.clear.frame(width: 1600, height: 1)
+                }
+            }
+            Text(String(playCount)).accessibilityIdentifier("history.playCount")
+        }
+        .fullScreenCover(isPresented: $actionsShown) {
+            Button("关闭") { actionsShown = false }
         }
     }
 }
@@ -26,9 +56,9 @@ private struct EpisodeHeaderHarness: View {
         GeometryReader { geometry in
             VStack(spacing: 16) {
                 Button { lastAction = "play" } label: {
-                    CatalogPlaybackLabel(title: "继续播放", subtitle: "第 201 集 · 片名与文件信息 · 00:17", symbol: "play.fill", loading: false, foreground: .white)
+                    CatalogPlaybackLabel(title: "开始播放", subtitle: "第 201 集 · 片名与文件信息", symbol: "play.fill", loading: false, foreground: .white)
                         .frame(maxWidth: .infinity, minHeight: 48)
-                        .background { CatalogPlaybackBackground(resumingVideo: true) }
+                        .background { CatalogPlaybackBackground(isReading: false) }
                 }
                 .accessibilityIdentifier("play").centeredCatalogPlaybackRow(in: geometry.size.width)
                 CatalogEpisodeHeader(count: episodeCount, sources: ScrollView(.horizontal, showsIndicators: false) {
@@ -87,7 +117,7 @@ private struct DetailHarness: View {
                                 Button { action = "play" } label: {
                                     CatalogPlaybackLabel(title: "继续播放", subtitle: "第 200 集 · 00:17", symbol: "play.fill", loading: false, foreground: .white)
                                         .frame(maxWidth: .infinity, minHeight: 56)
-                                        .background { CatalogPlaybackBackground(resumingVideo: true) }
+                                        .background { CatalogPlaybackBackground(isReading: false) }
                                 }.buttonStyle(.plain).accessibilityIdentifier("fixture.play")
                             } tools: {
                                 CatalogDetailToolStrip {

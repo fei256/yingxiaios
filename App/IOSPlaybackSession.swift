@@ -1128,8 +1128,10 @@ private final class AudioServiceObservation: @unchecked Sendable {
     static func server(_ host: String?) -> String {
         guard let host, !host.isEmpty, !["127.0.0.1", "localhost"].contains(host) else { return L10n.text("the video server") }; return host
     }
-    static func rate(_ value: Double) -> String {
-        L10n.text("%@/s", ByteCountFormatter.string(fromByteCount: Int64(value.isFinite ? min(1e15, max(0, value)) : 0), countStyle: .file))
+    static func rate(_ value: Double, localizedSuffix: Bool = true) -> String {
+        let bytes = Int64(value.isFinite ? min(1e15, max(0, value)) : 0)
+        let amount = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return localizedSuffix ? L10n.text("%@/s", amount) : amount + "/s"
     }
     static func preparing(_ resume: Double?) -> String {
         guard let resume, resume.isFinite, resume >= 5 else { return L10n.text("Getting it ready") }

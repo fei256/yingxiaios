@@ -686,7 +686,7 @@ struct MobilePlayerView: View {
                             Image(systemName: "aspectratio").playerControlTarget()
                         }.buttonStyle(PlayerToolbarButtonStyle(selected: localPanel == .aspect)).accessibilityLabel("画面比例")
                             .accessibilityIdentifier("player.aspect")
-                        if controlsVisible && !inline && playerSize.width >= 600 { cacheLabel }
+                        if controlsVisible && !inline && playerSize.width >= 600 { transferStatus }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -721,19 +721,19 @@ struct MobilePlayerView: View {
 
         return Group {
             if inline {
-                VStack(spacing: 2) { titleView; cacheLabel }
+                VStack(spacing: 2) { titleView; transferStatus }
             } else if playerSize.width >= 600 {
                 HStack(spacing: 8) {
-                    timeAndSpeed.frame(width: 134, alignment: .leading)
+                    timeLabel.frame(width: 134, alignment: .leading)
                     titleView
                     PlayerBatteryIndicator().frame(width: 134, alignment: .trailing)
                 }
             } else {
                 VStack(spacing: 3) {
                     HStack {
-                        timeAndSpeed
+                        timeLabel
                         Spacer(minLength: 4)
-                        cacheLabel
+                        transferStatus
                         Spacer(minLength: 4)
                         PlayerBatteryIndicator()
                     }
@@ -745,21 +745,27 @@ struct MobilePlayerView: View {
         .shadow(color: .black.opacity(0.75), radius: 2, y: 1)
     }
 
-    @ViewBuilder private var cacheLabel: some View {
-        if let status = session.cacheStatus {
-            Text(status).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
-                .lineLimit(1).accessibilityIdentifier("player.cacheStatus")
-        }
+    private var timeLabel: some View {
+        TimelineView(.everyMinute) { Text($0.date, style: .time) }.monospacedDigit()
     }
 
-    private var timeAndSpeed: some View {
-        HStack(spacing: 6) {
-            TimelineView(.everyMinute) { Text($0.date, style: .time) }
-            if let rate = session.transfer.bytesPerSecond {
-                let formatted = PlaybackSession.rate(rate)
-                Text(verbatim: formatted).accessibilityLabel("下载速度 " + formatted)
+    @ViewBuilder private var transferStatus: some View {
+        let status = session.cacheStatus
+        let rate = session.transfer.bytesPerSecond
+        if status != nil || rate != nil {
+            HStack(spacing: 8) {
+                if let status {
+                    Text(status).accessibilityIdentifier("player.cacheStatus")
+                }
+                if let rate {
+                    let formatted = PlaybackSession.rate(rate, localizedSuffix: false)
+                    Text(verbatim: formatted).accessibilityLabel("下载速度 " + formatted)
+                        .layoutPriority(1)
+                }
             }
-        }.monospacedDigit()
+            .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+            .lineLimit(1)
+        }
     }
 
     private var infoRow: some View {
