@@ -140,16 +140,7 @@ struct MobilePlayerView: View {
                         // Across the whole width, but below the Dynamic Island and above the home indicator when upright.
                         .playerBleed(!inline, edges: .horizontal)
                 }
-                let external = session.externalSubtitles.document != nil
-                let primary = PlayerSubtitlePresentation(lines: session.subtitles.lines,
-                    styledParts: external ? session.subtitles.styledParts : session.engine.subtitleStyledParts,
-                    sourceTime: external ? session.subtitles.styledSourceTime : session.engine.subtitleSourceTime,
-                    bitmaps: session.engine.subtitleBitmaps)
-                let usesAI = !session.aiSubtitles.lines.isEmpty
-                let secondary = PlayerSubtitlePresentation(lines: usesAI ? session.aiSubtitles.lines : session.engine.secondarySubtitleLines,
-                    styledParts: usesAI ? [] : session.engine.secondarySubtitleStyledParts,
-                    sourceTime: session.engine.secondarySubtitleSourceTime,
-                    bitmaps: usesAI ? [] : session.engine.secondarySubtitleBitmaps)
+                let (primary, secondary) = session.subtitlePresentations
                 PlayerCombinedSubtitleOverlay(primary: primary, secondary: secondary,
                     pictureSize: session.engine.presentationSize, fills: fillsScreen, videoAspect: videoAspect).playerBleed(!inline)
                 // The artwork dissolves into the first frame.
@@ -695,7 +686,7 @@ struct MobilePlayerView: View {
                             Image(systemName: "aspectratio").playerControlTarget()
                         }.buttonStyle(PlayerToolbarButtonStyle(selected: localPanel == .aspect)).accessibilityLabel("画面比例")
                             .accessibilityIdentifier("player.aspect")
-                        if controlsVisible && !inline && playerSize.width >= 600 { cacheLabel }
+                        if controlsVisible && !inline && playerSize.width >= 600 { transferStatus }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -730,19 +721,19 @@ struct MobilePlayerView: View {
 
         return Group {
             if inline {
-                VStack(spacing: 2) { titleView; cacheLabel }
+                VStack(spacing: 2) { titleView; transferStatus }
             } else if playerSize.width >= 600 {
                 HStack(spacing: 8) {
-                    timeAndSpeed.frame(width: 134, alignment: .leading)
+                    timeLabel.frame(width: 134, alignment: .leading)
                     titleView
                     PlayerBatteryIndicator().frame(width: 134, alignment: .trailing)
                 }
             } else {
                 VStack(spacing: 3) {
                     HStack {
-                        timeAndSpeed
+                        timeLabel
                         Spacer(minLength: 4)
-                        cacheLabel
+                        transferStatus
                         Spacer(minLength: 4)
                         PlayerBatteryIndicator()
                     }
@@ -754,21 +745,27 @@ struct MobilePlayerView: View {
         .shadow(color: .black.opacity(0.75), radius: 2, y: 1)
     }
 
-    @ViewBuilder private var cacheLabel: some View {
-        if let status = session.cacheStatus {
-            Text(status).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
-                .lineLimit(1).accessibilityIdentifier("player.cacheStatus")
-        }
+    private var timeLabel: some View {
+        TimelineView(.everyMinute) { Text($0.date, style: .time) }.monospacedDigit()
     }
 
-    private var timeAndSpeed: some View {
-        HStack(spacing: 6) {
-            TimelineView(.everyMinute) { Text($0.date, style: .time) }
-            if let rate = session.transfer.bytesPerSecond {
-                let formatted = PlaybackSession.rate(rate)
-                Text(verbatim: formatted).accessibilityLabel("下载速度 " + formatted)
+    @ViewBuilder private var transferStatus: some View {
+        let status = session.cacheStatus
+        let rate = session.transfer.bytesPerSecond
+        if status != nil || rate != nil {
+            HStack(spacing: 8) {
+                if let status {
+                    Text(status).accessibilityIdentifier("player.cacheStatus")
+                }
+                if let rate {
+                    let formatted = PlaybackSession.rate(rate, localizedSuffix: false)
+                    Text(verbatim: formatted).accessibilityLabel("下载速度 " + formatted)
+                        .layoutPriority(1)
+                }
             }
-        }.monospacedDigit()
+            .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+            .lineLimit(1)
+        }
     }
 
     private var infoRow: some View {
@@ -893,6 +890,13 @@ struct MobilePlayerView: View {
                 Text(L10n.text("LIVE")).font(.caption.weight(.bold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(.red, in: Capsule())
+                if let range = session.engine.liveSeekRange {
+                    Button { session.engine.seekFromUser(to: max(range.lowerBound, session.position - 15)) } label: {
+                        Image(systemName: "gobackward.15").playerControlTarget()
+                    }.accessibilityLabel("直播回退 15 秒").disabled(session.position <= range.lowerBound)
+                    Button("回到直播") { session.engine.seekFromUser(to: range.upperBound) }
+                        .disabled(range.upperBound - session.position < 2)
+                }
                 Spacer(minLength: 0)
             }
         } else if session.hasTimeline {
@@ -1072,6 +1076,10 @@ struct MobilePlayerView: View {
     private var decoderChoices: some View {
         WithPerceptionTracking {
             VStack(alignment: .leading, spacing: 12) {
+                if session.engine.canSelectSoftware {
+                    selectionRow("自动解码", selected: !session.engine.prefersSoftware) { session.engine.setSoftware(false) }
+                    selectionRow("软件播放路径", selected: session.engine.prefersSoftware) { session.engine.setSoftware(true) }
+                }
                 Text("当前解码：" + session.engine.currentDecoder).font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -1905,7 +1913,7 @@ private struct PlayerSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> Host {
         let view = Host(); view.backgroundColor = .black; view.clipsToBounds = true
         // The sibling PictureGestures view owns interaction; native render
-        // views (including replacement KS cores) must never take a control tap.
+        // video surfaces mounted during a replacement must never take a control tap.
         view.isUserInteractionEnabled = false
         view.update(engine: engine, aspect: aspect); return view
     }
@@ -1917,7 +1925,7 @@ private struct PlayerSurface: UIViewRepresentable {
     }
 }
 
-/// Delegates PiP to the same KS core that owns the picture and playback clock.
+/// Delegates PiP controls to the Aether session presenting the current item.
 @MainActor @Perceptible final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate {
     static let shared = PictureInPicture()
     let supported = AVPictureInPictureController.isPictureInPictureSupported()

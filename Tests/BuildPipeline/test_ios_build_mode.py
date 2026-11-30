@@ -7,7 +7,7 @@ import unittest
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Scripts'))
-from ios_build_mode import ARCHIVE_NAME, MODES, compile_records, intermediates
+from ios_build_mode import ARCHIVE_NAME, LINK_MAP_NAMES, MODES, compile_records, intermediates
 
 
 class IOSBuildModeTests(unittest.TestCase):
@@ -49,6 +49,20 @@ class IOSBuildModeTests(unittest.TestCase):
                 result.write_text(json.dumps({'exit_code': 65}))
                 with self.assertRaisesRegex(ValueError, 'exit code 65'):
                     mode.successful_result(self.root)
+
+    def test_linker_and_packager_use_the_same_maps_for_both_actions(self):
+        project = json.loads((Path(__file__).resolve().parents[2] / 'project.yml').read_text(encoding='utf-8'))
+        archive, device = MODES['archive'], MODES['device']
+        self.assertEqual(archive.product_options(self.root), ['-archivePath', str(self.root / archive.output / ARCHIVE_NAME)])
+        self.assertEqual(project['settings']['base']['YINGXIA_LINK_MAP_DIR'], f'$(SRCROOT)/{archive.output}')
+        option, = device.product_options(self.root)
+        key, value = option.split('=', 1)
+        self.assertEqual(key, 'YINGXIA_LINK_MAP_DIR')
+        self.assertEqual(Path(value), self.root / device.derived_data / 'LinkMaps')
+        for target, name in zip(('TVBox-iOS', 'YingxiaAether'), LINK_MAP_NAMES, strict=True):
+            settings = project['targets'][target]['settings']['base']
+            self.assertEqual(settings['LD_GENERATE_MAP_FILE'], 'YES')
+            self.assertEqual(settings['LD_MAP_FILE_PATH'], f'$({key})/{name}')
 
     def test_metrics_count_only_build_intermediates_and_swift_compile_records(self):
         self.assertEqual(intermediates(self.root), {'object_files': 0, 'build_databases': 0})

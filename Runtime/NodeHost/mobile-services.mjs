@@ -131,9 +131,11 @@ export class MobileServices {
           if (owner) owner.openingMedia = signal => this.hls.openingMedia(prepared.url, signal);
           return { ...prepared, ownerID: id };
         }
-        if ((format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url)) && (params.enabled === true || params.aetherInput === true) && params.isLive !== true) {
-          const owner = this.cache.createSession(id, policy);
-          const cacheUrl = this.dashCache.prepare(id, url, params.headers || {}, owner);
+        if ((format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url)) && (params.enabled === true && params.isLive !== true || params.aetherInput === true)) {
+          const live = params.isLive === true;
+          const owner = this.cache.createSession(id, live ? { ...policy, enabled: false } : policy, live ? 0 : undefined);
+          owner.live = live;
+          const cacheUrl = this.dashCache.prepare(id, url, params.headers || {}, owner, params.aetherInput === true);
           return { url, headers: params.headers || {}, cacheUrl, ownerID: id };
         }
         if (hls || format === 'mpd' || /\.mpd(?:[?#]|$)/i.test(url)) return { url, headers: params.headers || {} };
@@ -198,6 +200,7 @@ export class MobileServices {
           .replaceAll(xml(audioURL), xml(`${audioURL}?cacheOnly=1`));
         this.playbackManifests.set(token, { id, manifest, cacheOnlyManifest });
         return { url: `${this.baseURL()}/playback/${token}.mpd`, headers: {}, ownerID: id, originalUrl: url, audioUrl: audio,
+          audioCacheUrl: audioURL, audioHeaders: params.audioHeaders || params.headers || {},
           indexedTracks: { video: !!videoIndex, audio: !!audioIndex } };
       }
       case 'playback.release': {

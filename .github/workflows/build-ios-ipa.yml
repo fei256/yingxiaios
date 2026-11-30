@@ -358,7 +358,7 @@ jobs:
   legacy-ui-tests:
     if: github.event_name != 'workflow_dispatch' || !inputs.journal_preview_only
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -423,6 +423,16 @@ jobs:
             -maximum-test-execution-time-allowance 180 -derivedDataPath build/ci/legacy-detail-derived \
             -resultBundlePath build/ci/legacy-detail-results.xcresult CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee build/ci/legacy-detail-tests.log
+      - name: Play video, seek, check filters and play audio-only on iOS 16.1
+        if: success() || failure()
+        run: |
+          xcodegen generate --spec Tests/AetherPlayback/project.yml --project Tests/AetherPlayback
+          xcodebuild test -project Tests/AetherPlayback/AetherPlaybackChecks.xcodeproj -scheme AetherPlaybackChecks \
+            -destination "platform=iOS Simulator,id=$LEGACY_TEST_SIMULATOR" -destination-timeout 60 \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 100 \
+            -maximum-test-execution-time-allowance 150 -derivedDataPath build/ci/aether-sim-derived \
+            -resultBundlePath build/ci/legacy-playback-results.xcresult CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee build/ci/legacy-playback-tests.log
       - name: Export iOS 16.1 screenshots and release simulator
         if: always()
         run: |

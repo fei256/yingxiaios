@@ -141,13 +141,13 @@ extension Color {
 
 struct CatalogPlaybackBackground: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let resumingVideo: Bool
+    let isReading: Bool
 
     var body: some View {
-        if resumingVideo {
-            Capsule().fill(reduceTransparency ? Color(white: 0.26) : .catalogInactiveSourceFill)
-        } else {
+        if isReading {
             Capsule().fill(Color.white.opacity(reduceTransparency ? 1 : 0.8))
+        } else {
+            Capsule().fill(reduceTransparency ? Color(white: 0.26) : .catalogInactiveSourceFill)
         }
     }
 }

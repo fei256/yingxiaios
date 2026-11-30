@@ -2,6 +2,27 @@ import XCTest
 import UIKit
 
 final class DetailHarnessTests: XCTestCase {
+    @MainActor func testHistoryCardTapHoldAndScroll() {
+        let app = XCUIApplication()
+        app.launchArguments = ["historyCard"]
+        app.launch()
+        let card = app.buttons["history.card"]
+        let plays = app.staticTexts["history.playCount"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        XCTAssertEqual(plays.label, "1")
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.9)).tap()
+        XCTAssertEqual(plays.label, "2")
+        card.press(forDuration: 0.8)
+        let close = app.buttons["关闭"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(plays.waitForExistence(timeout: 5))
+        XCTAssertEqual(plays.label, "2")
+        card.swipeLeft()
+        XCTAssertEqual(plays.label, "2")
+    }
+
     @MainActor private func launch(orientation: UIDeviceOrientation, accessibility: Bool = false) -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()

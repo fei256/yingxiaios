@@ -7,6 +7,7 @@ import TVMedia
 public final class PlaybackThumbnailReader: @unchecked Sendable {
     private static let worker = DispatchQueue(label: "yingxia.scrub-preview", qos: .utility)
     private let url: URL
+    public let readsWithoutOrigin: Bool
     private let headers: String
     private let lock = NSLock()
     private var active: Request?
@@ -25,8 +26,10 @@ public final class PlaybackThumbnailReader: @unchecked Sendable {
             query.append(URLQueryItem(name: "cacheOnly", value: "1"))
             components.queryItems = query
             self.url = components.url ?? url
+            readsWithoutOrigin = components.url != nil
         } else {
             self.url = url
+            readsWithoutOrigin = url.isFileURL
         }
         self.headers = headers.sorted { $0.key.lowercased() < $1.key.lowercased() }.compactMap { name, value in
             guard !name.isEmpty, !name.contains(":"), !name.contains(where: { $0.isWhitespace || $0.isNewline }),

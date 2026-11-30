@@ -1,4 +1,4 @@
-Yingxia SDK compatibility modifications are provided in Aether-Xcode16.patch alongside this notice. Apply to the exact upstream tag below.
+The iOS 16.1 source adaptation is distributed in Packages/AetherEngine, based on upstream commit 72b0cec29007dfdffbedbb34d0527369d21c77e8.
 
 AetherEngine 6.89.1 — https://github.com/superuser404notfound/AetherEngine/tree/6.89.1
 
@@ -246,7 +246,7 @@ Copyright (c) quietvoid and contributors,
 dual-licensed under MIT OR Apache-2.0 (https://github.com/quietvoid/dovi_tool).
 It is consumed here under the MIT option.
 
-FFmpegBuild 3.3.0 — https://github.com/superuser404notfound/FFmpegBuild/tree/3.3.0/LICENSES — dav1d.BSD-2-Clause.txt
+FFmpegBuild 3.19.3 — https://github.com/superuser404notfound/FFmpegBuild/tree/3.19.3/LICENSES — dav1d.BSD-2-Clause.txt
 
 Copyright © 2018-2019, VideoLAN and dav1d authors
 All rights reserved.
@@ -272,7 +272,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-FFmpegBuild 3.3.0 — https://github.com/superuser404notfound/FFmpegBuild/tree/3.3.0/LICENSES — LGPL-2.1.txt
+FFmpegBuild 3.19.3 — https://github.com/superuser404notfound/FFmpegBuild/tree/3.19.3/LICENSES — LGPL-2.1.txt
 
 GNU LESSER GENERAL PUBLIC LICENSE
                        Version 2.1, February 1999
@@ -777,7 +777,7 @@ necessary.  Here is a sample; alter the names:
 
 That's all there is to it!
 
-FFmpegBuild 3.3.0 — https://github.com/superuser404notfound/FFmpegBuild/tree/3.3.0/LICENSES — libzvbi-ure.MIT.txt
+FFmpegBuild 3.19.3 — https://github.com/superuser404notfound/FFmpegBuild/tree/3.19.3/LICENSES — libzvbi-ure.MIT.txt
 
 libzvbi: src/ure.c and src/ure.h (Unicode regular expression matcher)
 =====================================================================
@@ -815,7 +815,7 @@ verbatim from src/ure.c of libzvbi v0.2.44.
     OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
     THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-FFmpegBuild 3.3.0 — https://github.com/superuser404notfound/FFmpegBuild/tree/3.3.0/LICENSES — zimg.WTFPL.txt
+FFmpegBuild 3.19.3 — https://github.com/superuser404notfound/FFmpegBuild/tree/3.19.3/LICENSES — zimg.WTFPL.txt
 
 DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
                     Version 2, December 2004

@@ -19,7 +19,7 @@ struct HistoryCard: View {
 
     private var canInteract: Bool {
         #if os(iOS)
-        isEnabled && isPageActive && store.section == .home && drag?.active != true
+        isEnabled && isPageActive && drag?.active != true
         #else
         isEnabled && store.section == .home && drag?.active != true
         #endif
@@ -27,13 +27,9 @@ struct HistoryCard: View {
 
     var body: some View {
         WithPerceptionTracking {
-            Button { resume() } label: { HistoryCardLabel(entry: entry) }
+            #if os(iOS)
+            HistoryCardButton(actionsShown: $actionsShown, resume: { resume() }) { HistoryCardLabel(entry: entry) }
                 .cardButton()
-                #if os(iOS)
-                .highPriorityGesture(LongPressGesture(minimumDuration: 0.5, maximumDistance: 10).onEnded { _ in
-                    showActions()
-                })
-                .accessibilityAction(named: Text("更多操作"), showActions)
                 .localGlassDialog(isPresented: $actionsShown, title: entry.context.displayTitle,
                                   maxWidth: 420, layout: .centered, onDismiss: performPendingAction) {
                     WithPerceptionTracking {
@@ -54,32 +50,26 @@ struct HistoryCard: View {
                 .appOnChange(of: canInteract) { _, active in
                     if !active { pendingAction = nil; actionsShown = false }
                 }
-                #else
-                .contextMenu { WithPerceptionTracking { menu } }
-                #endif
                 .disabled(!canInteract)
                 .accessibilityIdentifier("history.resume." + entry.context.videoID)
+            #else
+            Button { resume() } label: { HistoryCardLabel(entry: entry) }
+                .cardButton()
+                .contextMenu { WithPerceptionTracking { menu } }
+                .disabled(!canInteract)
+                .accessibilityIdentifier("history.resume." + entry.context.videoID)
+            #endif
         }
     }
 
     private func resume(mode: PlaybackResumeMode = .resume) {
         guard canInteract else { return }
-        #if os(iOS)
-        // Releasing a successful long press cannot also trigger the card's tap action.
-        guard !actionsShown else { return }
-        #endif
         store.resume(entry, mode: mode)
     }
 
     #if os(iOS)
     private enum HistoryAction {
         case details(Route), resume(PlaybackResumeMode), remove
-    }
-
-    private func showActions() {
-        guard canInteract, !actionsShown else { return }
-        pendingAction = nil
-        actionsShown = true
     }
 
     private func glassAction(_ title: String, symbol: String, action: HistoryAction, destructive: Bool = false) -> some View {

@@ -97,6 +97,7 @@ struct GlobalSearchView: View {
     @Environment(Store.self) private var store
     #if os(iOS)
     @Environment(\.isLocalPageActive) private var localPageActive
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     #if os(iOS)
     @State private var inputFocused = false
@@ -112,8 +113,7 @@ struct GlobalSearchView: View {
     @State private var endVisible = false
     @State private var restoringSearchPosition = true
     #if !os(tvOS)
-    /// Results as rows of a small cover beside the whole title, instead of the poster grid: long or similar titles
-    /// are cut to one line under a poster (#426).
+    /// The list puts a small cover beside each title (#426).
     @AppStorage("searchResultsAsList") private var showsList = false
     #endif
     @AppStorage("videoSearchHistory") private var historyData = Data()
@@ -606,7 +606,7 @@ struct GlobalSearchView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("等待站点返回结果…").font(.subheadline).foregroundStyle(.secondary)
                     if listed { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 60) }
-                    else { PosterSkeletonGrid() }
+                    else { PosterSkeletonGrid(columns: resultColumns(usesSiteRail: usesSiteRail)) }
                 }
                 #else
                 VStack(spacing: 18) {
@@ -647,7 +647,8 @@ struct GlobalSearchView: View {
         #if os(iOS)
         if listed, usesSiteRail { return [GridItem(.flexible(minimum: 0), alignment: .top)] }
         if listed { return Self.rowColumns }
-        return [GridItem(.adaptive(minimum: Layout.posterMin), spacing: Layout.gridSpacing, alignment: .top)]
+        let minimumWidth: CGFloat = horizontalSizeClass == .compact ? Layout.posterMin : 124
+        return [GridItem(.adaptive(minimum: minimumWidth), spacing: Layout.gridSpacing, alignment: .top)]
         #else
         return listed ? Self.rowColumns : Layout.posterColumns
         #endif
@@ -959,7 +960,7 @@ struct GlobalSearchView: View {
     private func searchPoster(_ item: SearchPoster) -> some View {
         #if os(iOS)
         return VStack(alignment: .leading, spacing: 4) {
-            LocalSitePosterCard(video: item.video, landscape: false)
+            LocalSitePosterCard(video: item.video, landscape: false, titleLines: 2)
             Text([item.video.year, SourceLabel(item.site.name).text].compactMap { $0 }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }

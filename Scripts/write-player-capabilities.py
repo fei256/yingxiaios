@@ -30,7 +30,7 @@ native_avs = ['davs2_decoder_open', 'davs2_decoder_send_packet', 'uavs3d_create'
 for symbol in native_avs:
     if '_' + symbol not in symbols:
         missing.append(symbol)
-for feature in ['DASH_DEMUXER', 'AV3A_PARSER', 'HTTPS_PROTOCOL', 'HLS_DEMUXER', 'LIBDAVS2_DECODER', 'LIBUAVS3D_DECODER']:
+for feature in ['DASH_DEMUXER', 'AV3A_PARSER', 'HTTPS_PROTOCOL', 'HLS_DEMUXER', 'MPEGTS_MUXER', 'RTSP_DEMUXER', 'LIBDAVS2_DECODER', 'LIBUAVS3D_DECODER']:
     if flags.get(feature) != 1:
         missing.append(feature)
 for feature in ['GPL', 'NONFREE']:
@@ -45,7 +45,9 @@ manifest = {
     'archive': str(archive.relative_to(ROOT)),
     'archive_sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
     'config_sha256': hashlib.sha256(config.read_bytes()).hexdigest(),
-    'consumer': 'TVMedia input and sampling tools',
+    'consumer': 'TVMedia live input, finite-media conversion, probe and sampling',
+    'playback_engine': {'name': 'AetherEngine', 'base': '6.89.1', 'ffmpeg_build': '3.19.3',
+                        'linkage': 'AetherLib dynamic frameworks in YingxiaAether'},
     'required_decoder_symbols': checks,
     'avs_native_symbols': native_avs,
     'avs_source_inventory_sha256': hashlib.sha256((ROOT / 'Vendor/AVSNative/SOURCE-INVENTORY.json').read_bytes()).hexdigest(),
@@ -62,7 +64,7 @@ manifest = {
         'note': 'davs2 GPL-2.0-or-later, uavs3d BSD-3-Clause; AV3A reference redistribution permissions require separate review.',
     },
 }
-for group in ['decoder', 'demuxer', 'protocol', 'parser', 'filter']:
+for group in ['decoder', 'demuxer', 'muxer', 'protocol', 'parser', 'filter']:
     suffix = '_' + group.upper()
     manifest['enabled_' + group + 's'] = sorted(name[:-len(suffix)].lower()
         for name, value in flags.items() if value and name.endswith(suffix))

@@ -6,7 +6,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 output = root / "build/ci/detail-native"
 output.mkdir(parents=True, exist_ok=True)
-files = ["App/CatalogDetailAppearance.swift", "App/CatalogDetailTitle.swift", "App/TMDBArtwork.swift",
+files = ["App/HistoryCardButton.swift", "App/CatalogDetailAppearance.swift", "App/CatalogDetailTitle.swift", "App/TMDBArtwork.swift",
          "App/DetailReadability.swift", "App/PlayerTimelineTrack.swift", "App/CatalogDetailMetrics.swift",
          "Sources/TVCore/PlaybackCacheProgress.swift", "Sources/TVCore/TMDBServiceSettings.swift",
          "Sources/TVCore/TMDBNetworkTransport.swift", "Sources/TVCore/MediaCache.swift",

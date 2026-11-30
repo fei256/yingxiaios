@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 ARCHIVE_NAME = 'Yingxia-local-iOS16.1.xcarchive'
+LINK_MAP_NAMES = ('ios-linkmap.txt', 'ios-aether-linkmap.txt')
 
 
 @dataclass(frozen=True)
@@ -15,6 +16,11 @@ class BuildMode:
     output: str
     delivery: str
     cache_prefix: str
+
+    def product_options(self, root):
+        if self.action == 'archive':
+            return ['-archivePath', str(root / self.output / ARCHIVE_NAME)]
+        return [f'YINGXIA_LINK_MAP_DIR={root / self.derived_data / "LinkMaps"}']
 
     def successful_result(self, output):
         result = json.loads((output / f'{self.action}-result.json').read_text())

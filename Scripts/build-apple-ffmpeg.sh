@@ -168,7 +168,7 @@ XMLPC
       --enable-libdav1d --enable-libdavs2 --enable-libuavs3d --enable-gpl \
       --pkg-config="${PKG_CONFIG:-pkg-config}" --pkg-config-flags=--static \
       --disable-everything --enable-network --enable-securetransport --disable-avdevice --enable-avfilter \
-      --enable-demuxers --enable-muxer=mp4 \
+      --enable-demuxers --enable-muxer=mp4,mpegts \
       --enable-decoders --enable-encoder="$ENCODERS" \
       --enable-parsers --enable-bsfs --enable-hwaccel="$HWACCELS" \
       --enable-protocol=file,http,https,tcp,tls,udp,rtp,rtmp,rtmps,crypto,data,pipe,concat,async,cache \

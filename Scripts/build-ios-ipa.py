@@ -12,7 +12,7 @@ import time
 
 from build_validation import archive_failure_excerpt, require_validation_enabled
 from build_resources import build_resources
-from ios_build_mode import ARCHIVE_NAME, MODES, compile_records, intermediates
+from ios_build_mode import LINK_MAP_NAMES, MODES, compile_records, intermediates
 from source_layout import check_source_layout
 from source_snapshot import native_checksums, source_checksums
 from native_deployment import inspect_link_inputs
@@ -59,11 +59,6 @@ if not generator and not (root / 'build/tools/xcodegen/xcodegen/bin/xcodegen').i
 if missing:
     raise SystemExit('Run python3 Scripts/prepare-ios-dependencies.py first. Missing: ' + ', '.join(missing))
 out = root / mode.output
-link_maps = derived / 'LinkMaps'
-if args.mode == 'archive':
-    action_options = ['-archivePath', str(out / ARCHIVE_NAME)]
-else:
-    action_options = [f'LD_MAP_FILE_PATH[sdk=iphoneos*]={link_maps}/$(TARGET_NAME).txt']
 command = [
     'xcodebuild', mode.action, '-project', 'Yingxia-iOS.xcodeproj', '-scheme', 'TVBox-iOS',
     '-xcconfig', 'Config/LocalIPA.xcconfig',
@@ -72,7 +67,7 @@ command = [
     '-clonedSourcePackagesDirPath', 'build/SourcePackages',
     '-disableAutomaticPackageResolution', '-skipMacroValidation', '-parallelizeTargets', '-jobs', str(jobs),
     '-showBuildTimingSummary',
-    *action_options,
+    *mode.product_options(root),
     f'CURRENT_PROJECT_VERSION={number}', 'CODE_SIGNING_ALLOWED=NO',
     'CODE_SIGNING_REQUIRED=NO', 'DEVELOPMENT_TEAM=',
     # SDK-scoped settings propagate to SwiftPM host macros too. A global
@@ -125,17 +120,8 @@ if not native_inputs:
 (out / 'native-sha256-before.json').write_text(json.dumps(native_inputs, indent=2) + '\n')
 (out / 'build-command.json').write_text(json.dumps(config, indent=2) + '\n')
 env = dict(os.environ, NODE_MOBILE_DIR=config['node_mobile_dir'])
-checkout = root / 'build/SourcePackages/checkouts/AetherEngine'
-revision = subprocess.check_output(['git', '-C', checkout, 'rev-parse', 'HEAD'], text=True).strip()
-if revision != '72b0cec29007dfdffbedbb34d0527369d21c77e8':
-    raise SystemExit('Expected the pinned AetherEngine 6.89.1 source checkout')
-patch = root / 'App/Resources/Aether-Xcode16.patch'
-apply = ['git', '-C', checkout, 'apply']
-if subprocess.run([*apply, '--reverse', '--check', patch], capture_output=True).returncode:
-    subprocess.run([*apply, '--check', patch], check=True)
-    subprocess.run([*apply, patch], check=True)
 if args.mode == 'device':
-    link_maps.mkdir(parents=True, exist_ok=True)
+    (derived / 'LinkMaps').mkdir(parents=True, exist_ok=True)
 before = intermediates(derived)
 log_path = out / f'{mode.action}.log'
 print(f'Building iOS IPA {number} ({args.mode}), log: {log_path}', flush=True)
@@ -152,6 +138,6 @@ if result.returncode:
     sys.exit(result.returncode)
 if args.mode == 'device':
     # A warm build may reuse both linked products without invoking the linker.
-    for target, name in [('TVBox-iOS', 'ios-linkmap.txt'), ('YingxiaAether', 'ios-aether-linkmap.txt')]:
-        shutil.copy2(link_maps / f'{target}.txt', out / name)
+    for name in LINK_MAP_NAMES:
+        shutil.copy2(derived / 'LinkMaps' / name, out / name)
 subprocess.run([sys.executable, str(root / 'Scripts/package-ios-ipa.py'), str(out)], cwd=root, check=True)

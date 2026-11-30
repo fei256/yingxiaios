@@ -4,6 +4,7 @@
       "DEVELOPMENT_TEAM": "",
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator26.[2-9]*]": "$(inherited) TVBOX_SDK26_1",
       "CURRENT_PROJECT_VERSION": "1",
+      "YINGXIA_LINK_MAP_DIR": "$(SRCROOT)/build/ipa",
       "ICLOUD_ENTITLEMENTS": "",
       "GENERATE_INFOPLIST_FILE": true,
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator2[7-9]*]": "$(inherited) TVBOX_SDK26_1 TVBOX_SDK27",
@@ -125,7 +126,7 @@
           "CODE_SIGN_ENTITLEMENTS": "$(ICLOUD_ENTITLEMENTS)",
           "ARCHS": "arm64",
           "LD_GENERATE_MAP_FILE": "YES",
-          "LD_MAP_FILE_PATH": "$(SRCROOT)/build/ipa/ios-linkmap.txt"
+          "LD_MAP_FILE_PATH": "$(YINGXIA_LINK_MAP_DIR)/ios-linkmap.txt"
         },
         "configs": {
           "Release": {
@@ -165,7 +166,7 @@
         "base": {
           "PRODUCT_BUNDLE_IDENTIFIER": "com.jo32.yingxia.aether",
           "LD_GENERATE_MAP_FILE": "YES",
-          "LD_MAP_FILE_PATH": "$(SRCROOT)/build/ipa/ios-aether-linkmap.txt",
+          "LD_MAP_FILE_PATH": "$(YINGXIA_LINK_MAP_DIR)/ios-aether-linkmap.txt",
           "BUILD_LIBRARY_FOR_DISTRIBUTION": "YES",
           "DEFINES_MODULE": "YES",
           "SKIP_INSTALL": "YES"
@@ -195,8 +196,7 @@
       "path": "Packages/TVCore"
     },
     "AetherEngine": {
-      "url": "https://github.com/superuser404notfound/AetherEngine",
-      "exactVersion": "6.89.1"
+      "path": "Packages/AetherEngine"
     }
   },
   "targetTemplates": {

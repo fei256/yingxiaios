@@ -2,7 +2,7 @@
 
 映匣的独立 iOS 源码，面向 iPhone / iPad，最低 iOS 16.1。当前版本为 **1.8.14**，支持 Python、Node、QuickJS、FFmpeg、AetherEngine、原盘读取和离线语音字幕；iOS 不执行 JVM、JAR 或 DEX。
 
-iOS 视频、直播及视频只听模式由 YingxiaAether 统一管理播放。AetherEngine 通过独立 framework 链接其动态解码库，TVMedia 的静态 FFmpeg 供媒体输入、探测与采样使用。
+iOS 视频、直播及视频只听模式由 YingxiaAether 统一管理播放。仓库内的 AetherEngine 以 6.89.1 为基线，使用 FFmpegBuild 3.19.3。AetherEngine 通过独立 framework 链接其动态解码库，TVMedia 的静态 FFmpeg 供媒体输入、探测与采样使用。
 
 ## 内容
 
