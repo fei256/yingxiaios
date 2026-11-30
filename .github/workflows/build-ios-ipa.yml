@@ -1,9 +1,9 @@
 name: Build iOS IPA
 run-name: >-
-  ${{ inputs.journal_preview_only && 'Journal preview' ||
+  ${{ format('{0} {1}{2}', inputs.journal_preview_only && 'Journal preview' ||
       github.event_name == 'workflow_dispatch' && inputs.build_ipa == false && 'Native interface checks' ||
-      'Build unsigned iOS IPA' }}
-  ${{ inputs.build_number || github.run_number }}${{ inputs.build_ipa && !inputs.journal_preview_only && inputs.ipa_mode == 'device' && ' (device)' || '' }}
+      'Build unsigned iOS IPA', inputs.build_number || github.run_number,
+      inputs.build_ipa && !inputs.journal_preview_only && inputs.ipa_mode == 'device' && ' (device)' || '') }}
 
 on:
   workflow_dispatch:
