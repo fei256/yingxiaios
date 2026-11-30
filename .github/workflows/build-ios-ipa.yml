@@ -1,5 +1,5 @@
 name: Build iOS IPA
-run-name: Build unsigned iOS IPA ${{ inputs.build_number || github.run_number }}
+run-name: Build unsigned iOS IPA ${{ inputs.build_number || github.run_number }}${{ inputs.ipa_mode == 'device' && ' (device)' || '' }}
 
 on:
   workflow_dispatch:
@@ -61,7 +61,7 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 
 concurrency:
-  group: ios-ipa-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.build_ipa == false && 'interface-only' || inputs.ipa_mode || 'archive' }}
+  group: ios-ipa-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.build_ipa == false && 'interface-only' || inputs.ipa_mode == 'device' && github.run_id || 'archive' }}
   cancel-in-progress: false
 
 jobs:
@@ -461,6 +461,9 @@ jobs:
   build:
     needs: metadata-tests
     if: github.event_name != 'workflow_dispatch' || inputs.build_ipa
+    concurrency:
+      group: ios-package-${{ github.ref }}-${{ inputs.ipa_mode || 'archive' }}
+      cancel-in-progress: false
     runs-on: macos-15-intel
     timeout-minutes: 360
     defaults:
