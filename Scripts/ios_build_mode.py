@@ -51,6 +51,15 @@ MODES = {
 }
 
 
+def release_marketing_version(project):
+    for settings in (project['targets']['TVBox-iOS']['settings'], project['settings']):
+        release = settings.get('configs', {}).get('Release', {})
+        for values in (release, settings.get('base', {})):
+            if 'MARKETING_VERSION' in values:
+                return str(values['MARKETING_VERSION'])
+    raise ValueError('Missing MARKETING_VERSION for TVBox-iOS Release in project.yml')
+
+
 def intermediates(derived_data):
     objects = databases = 0
     for directory, _, files in os.walk(derived_data / 'Build/Intermediates.noindex'):
@@ -64,7 +73,7 @@ def compile_records(log_path):
     total = app = 0
     with log_path.open(encoding='utf-8', errors='replace') as lines:
         for line in lines:
-            if line.startswith('SwiftCompile '):
+            if line.startswith('SwiftCompile ') and not line.startswith('SwiftCompile ('):
                 total += 1
                 if "(in target 'TVBox-iOS' from project " in line:
                     app += 1

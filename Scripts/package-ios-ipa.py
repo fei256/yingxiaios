@@ -11,7 +11,7 @@ import argparse
 
 from build_validation import require_validation_enabled
 from ipa_archive import write_payload_zip
-from ios_build_mode import MODES
+from ios_build_mode import MODES, release_marketing_version
 from aether_frameworks import embed as embed_aether_frameworks
 from source_snapshot import changed_inputs, native_checksums, source_checksums
 
@@ -83,7 +83,8 @@ assert not player_validation['errors'], player_validation['errors']
 info = plistlib.loads((app / 'Info.plist').read_bytes())
 assert str(info['CFBundleVersion']) == str(config['build_number']), info['CFBundleVersion']
 assert info['CFBundleIdentifier'] == 'com.jo32.yingxia.ios.compare', info['CFBundleIdentifier']
-assert info['CFBundleShortVersionString'] == '1.8.14', info['CFBundleShortVersionString']
+expected_version = release_marketing_version(json.loads((repo / 'project.yml').read_text(encoding='utf-8')))
+assert info['CFBundleShortVersionString'] == expected_version, (info['CFBundleShortVersionString'], expected_version)
 for key in ('CFBundleDisplayName', 'CFBundleName'):
     assert info[key] == '映匣', (key, info[key])
 for language in info['CFBundleLocalizations']:

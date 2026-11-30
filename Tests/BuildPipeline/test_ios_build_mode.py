@@ -7,7 +7,7 @@ import unittest
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Scripts'))
-from ios_build_mode import ARCHIVE_NAME, LINK_MAP_NAMES, MODES, compile_records, intermediates
+from ios_build_mode import ARCHIVE_NAME, LINK_MAP_NAMES, MODES, compile_records, intermediates, release_marketing_version
 
 
 class IOSBuildModeTests(unittest.TestCase):
@@ -64,6 +64,29 @@ class IOSBuildModeTests(unittest.TestCase):
             self.assertEqual(settings['LD_GENERATE_MAP_FILE'], 'YES')
             self.assertEqual(settings['LD_MAP_FILE_PATH'], f'$({key})/{name}')
 
+    def test_version_follows_the_release_app_setting_when_versions_change(self):
+        app = {
+            'base': {'MARKETING_VERSION': '2.1'},
+            'configs': {'Release': {'MARKETING_VERSION': '2.2'}},
+        }
+        project = {
+            'settings': {
+                'base': {'MARKETING_VERSION': '1.0'},
+                'configs': {'Release': {'MARKETING_VERSION': '1.1'}},
+            },
+            'targets': {'TVBox-iOS': {'settings': app}},
+        }
+        self.assertEqual(release_marketing_version(project), '2.2')
+        del app['configs']
+        self.assertEqual(release_marketing_version(project), '2.1')
+        del app['base']
+        self.assertEqual(release_marketing_version(project), '1.1')
+        del project['settings']['configs']
+        self.assertEqual(release_marketing_version(project), '1.0')
+        del project['settings']['base']
+        with self.assertRaisesRegex(ValueError, 'MARKETING_VERSION'):
+            release_marketing_version(project)
+
     def test_metrics_count_only_build_intermediates_and_swift_compile_records(self):
         self.assertEqual(intermediates(self.root), {'object_files': 0, 'build_databases': 0})
         for relative in ('Build/Intermediates.noindex/Foo.build/Objects-normal/arm64/Foo.o',
@@ -75,5 +98,7 @@ class IOSBuildModeTests(unittest.TestCase):
         log = self.root / 'build.log'
         log.write_text("SwiftCompile normal arm64 x (in target 'TVBox-iOS' from project 'Yingxia-iOS')\n"
                        "SwiftCompile normal arm64 y (in target 'TVCore' from project 'TVCore')\n"
-                       "SwiftDriver TVBox-iOS normal arm64\n")
+                       "SwiftDriver TVBox-iOS normal arm64\n"
+                       "SwiftCompile (1 task) | 3.264 seconds\n"
+                       "SwiftCompile (2 tasks) | 5.107 seconds\n")
         self.assertEqual(compile_records(log), {'swift_compile_records': 2, 'app_swift_compile_records': 1})
