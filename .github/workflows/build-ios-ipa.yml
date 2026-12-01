@@ -25,6 +25,12 @@ on:
         type: choice
         default: archive
         options: [archive, device]
+      checks:
+        description: 'Simulator checks with the IPA (auto: full for archive, skipped for device)'
+        required: false
+        type: choice
+        default: auto
+        options: [auto, full, package-only]
       journal_preview_only:
         description: 'Run only the portrait journal layout and screenshot check'
         required: false
@@ -56,6 +62,10 @@ permissions:
 env:
   PYTHONDONTWRITEBYTECODE: '1'
   REPORT_ATTEMPT_SUFFIX: ${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
+  # Job conditions cannot read env; keep this in step with the simulator job conditions below.
+  SIMULATOR_CHECKS: >-
+    ${{ (github.event_name != 'workflow_dispatch' || inputs.checks == 'full' ||
+        (inputs.checks != 'package-only' && inputs.ipa_mode != 'device')) && 'run' || 'skipped' }}
 
 concurrency:
   group: ios-ipa-${{ github.ref }}-${{ inputs.journal_preview_only && 'journal-preview' || github.event_name == 'workflow_dispatch' && inputs.build_ipa == false && 'interface-only' || inputs.ipa_mode == 'device' && github.run_id || 'archive' }}
@@ -162,6 +172,9 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
   native-tests:
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.journal_preview_only || !inputs.build_ipa ||
+      inputs.checks == 'full' || (inputs.checks != 'package-only' && inputs.ipa_mode != 'device')
     runs-on: ${{ inputs.test_runner || 'macos-15' }}
     timeout-minutes: 30
     defaults:
@@ -294,7 +307,9 @@ jobs:
           compression-level: 6
 
   detail-tests:
-    if: github.event_name != 'workflow_dispatch' || !inputs.journal_preview_only
+    if: >-
+      github.event_name != 'workflow_dispatch' || (!inputs.journal_preview_only && (!inputs.build_ipa ||
+      inputs.checks == 'full' || (inputs.checks != 'package-only' && inputs.ipa_mode != 'device')))
     runs-on: ${{ inputs.test_runner || 'macos-15' }}
     timeout-minutes: 20
     defaults:
@@ -353,7 +368,9 @@ jobs:
           if-no-files-found: ignore
 
   legacy-ui-tests:
-    if: github.event_name != 'workflow_dispatch' || !inputs.journal_preview_only
+    if: >-
+      github.event_name != 'workflow_dispatch' || (!inputs.journal_preview_only && (!inputs.build_ipa ||
+      inputs.checks == 'full' || (inputs.checks != 'package-only' && inputs.ipa_mode != 'device')))
     runs-on: macos-15-intel
     timeout-minutes: 90
     defaults:
@@ -593,7 +610,11 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5, Node 24
         with:
           key: ${{ env.IPA_CACHE_PREFIX }}-${{ runner.os }}-${{ runner.arch }}-xcode16.4-jobs${{ env.JOBS }}-${{ steps.cache-keys.outputs.native }}-${{ steps.cache-keys.outputs.settings }}-${{ github.sha }}
-          restore-keys: ${{ env.IPA_CACHE_PREFIX }}-${{ runner.os }}-${{ runner.arch }}-xcode16.4-jobs${{ env.JOBS }}-${{ steps.cache-keys.outputs.native }}-${{ steps.cache-keys.outputs.settings }}-
+          # The last prefix reuses an older recipe or configuration: XcodeGen regenerates the project,
+          # changed sources keep new timestamps, and Xcode rebuilds what changed inputs and settings affect.
+          restore-keys: |
+            ${{ env.IPA_CACHE_PREFIX }}-${{ runner.os }}-${{ runner.arch }}-xcode16.4-jobs${{ env.JOBS }}-${{ steps.cache-keys.outputs.native }}-${{ steps.cache-keys.outputs.settings }}-
+            ${{ env.IPA_CACHE_PREFIX }}-${{ runner.os }}-${{ runner.arch }}-xcode16.4-jobs${{ env.JOBS }}-
           path: |
             ${{ env.IPA_DERIVED_DATA }}
             build/ios-project.json
@@ -717,6 +738,9 @@ jobs:
       - name: Write download summary
         env:
           IPA_ARTIFACT_URL: ${{ steps.ipa-artifact.outputs.artifact-url }}
+          BUILD_CACHE_PRIMARY_KEY: ${{ steps.build-cache.outputs.cache-primary-key }}
+          BUILD_CACHE_MATCHED_KEY: ${{ steps.build-cache.outputs.cache-matched-key }}
+          BUILD_CACHE_SAME_RECIPE: ${{ env.IPA_CACHE_PREFIX }}-${{ runner.os }}-${{ runner.arch }}-xcode16.4-jobs${{ env.JOBS }}-${{ steps.cache-keys.outputs.native }}-${{ steps.cache-keys.outputs.settings }}-
         run: |
           python3 - <<'PY'
           import json
@@ -725,11 +749,21 @@ jobs:
           report = json.loads((Path(os.environ['IPA_DELIVERY_DIR']) / 'ipa-delivery.json').read_text())
           xcode = report['xcode_build']
           before, after = xcode['intermediates_before'], xcode['intermediates_after']
+          matched = os.environ['BUILD_CACHE_MATCHED_KEY']
+          if not matched:
+              cache = 'none (cold build)'
+          elif matched == os.environ['BUILD_CACHE_PRIMARY_KEY']:
+              cache = 'same commit'
+          elif matched.startswith(os.environ['BUILD_CACHE_SAME_RECIPE']):
+              cache = 'same dependency recipe and build settings'
+          else:
+              cache = 'older dependency recipe or build settings (incremental fallback)'
           text = (f"## Yingxia {report['version']} / build {report['build']}\n\n"
                   f"[Download IPA and validation reports]({os.environ['IPA_ARTIFACT_URL']})\n\n"
                   f"Minimum iOS: {report['minimum_ios']}. The IPA is unsigned; sign it before installation.\n\n"
                   f"IPA size: {report['bytes'] / 1024**2:.1f} MiB. Large compiler logs are in the separate diagnostics artifact.\n\n"
-                  f"Build mode: {report['build_mode']}. Xcode: {xcode['elapsed_seconds']:.0f} s. "
+                  f"Build mode: {report['build_mode']}. Simulator checks: {os.environ['SIMULATOR_CHECKS']}. "
+                  f"Compiled app cache: {cache}. Xcode: {xcode['elapsed_seconds']:.0f} s. "
                   f"SwiftCompile records (app / all): {xcode['app_swift_compile_records']} / {xcode['swift_compile_records']}.\n\n"
                   f"Cached objects before / after Xcode: {before['object_files']} / {after['object_files']}. "
                   f"Build databases: {before['build_databases']} / {after['build_databases']}.\n\n"
