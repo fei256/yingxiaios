@@ -102,22 +102,16 @@ struct LocalCatalogDetailEpisodeCard: View {
                         ProgressView(value: min(1, progress)).tint(Brand.amber).padding(.horizontal, 8).padding(.bottom, 2)
                     }
                 }
-            if !metadata.isEmpty || !summary.isEmpty || !fileDetail.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    if !metadata.isEmpty {
-                        Text(metadata).font(.system(size: captionSize - 1))
-                            .foregroundStyle(.white.opacity(0.58)).lineLimit(1)
-                    }
-                    if !summary.isEmpty {
-                        Text(summary).font(.system(size: captionSize)).foregroundStyle(.white.opacity(0.9))
-                            .lineLimit(4).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !fileDetail.isEmpty {
-                        Text(fileDetail).font(.system(size: captionSize - 1))
-                            .foregroundStyle(.white.opacity(0.55)).lineLimit(1)
-                    }
-                }.padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 8)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(metadata).font(.system(size: captionSize - 1))
+                    .foregroundStyle(.white.opacity(0.58)).lineLimit(1, reservesSpace: true)
+                Text(summary).font(.system(size: captionSize)).foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(4, reservesSpace: true)
+                Text(fileDetail).font(.system(size: captionSize - 1))
+                    .foregroundStyle(.white.opacity(0.55)).lineLimit(1, reservesSpace: true)
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 8)
         }
         .frame(width: width, alignment: .topLeading)
         .foregroundStyle(.white)

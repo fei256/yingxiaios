@@ -2865,8 +2865,8 @@ struct VideoDetailView: View {
         }.value
     }
 
-    private func videoFavorite() -> FavoriteItem {
-        .video(FavoriteVideo(origin: client.origin, site: client.site, video: currentVideo()))
+    private func videoFavorite(_ displayVideo: Video? = nil) -> FavoriteItem {
+        .video(FavoriteVideo(origin: client.origin, site: client.site, video: displayVideo ?? currentVideo()))
     }
 
     private func episodeFavorite(_ episode: Episode) -> FavoriteItem {
@@ -2898,7 +2898,7 @@ struct VideoDetailView: View {
                 #endif
             } else {
                 #if os(iOS)
-                mobileDetailTools.frame(maxWidth: .infinity, alignment: .trailing)
+                mobileDetailTools(favorite: videoFavorite()).frame(maxWidth: .infinity, alignment: .trailing)
                 #elseif os(tvOS)
                 // No episodes, so no Play: without a button here nothing on the page could take focus, and Back
                 // did nothing at all.
@@ -2915,7 +2915,7 @@ struct VideoDetailView: View {
             #endif
         } else {
             #if os(iOS)
-            mobileDetailTools.frame(maxWidth: .infinity, alignment: .trailing)
+            mobileDetailTools(favorite: videoFavorite()).frame(maxWidth: .infinity, alignment: .trailing)
             #elseif os(tvOS)
             // The details failed. The error card's buttons are below the full-screen hero, out of the remote's reach,
             // so the hero offers them too; they hold focus, and Back leaves the page again.
@@ -3131,11 +3131,11 @@ struct VideoDetailView: View {
             .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 
-    private var mobileDetailTools: some View {
+    private func mobileDetailTools(favorite: FavoriteItem, isFavorite: Bool? = nil) -> some View {
         HStack(spacing: 4) {
-            let saved = store.favorites.contains(videoFavorite())
-            Button { store.favorites.toggle(videoFavorite()) } label: {
-                mobileToolIcon(saved ? "rectangle.stack.fill" : "rectangle.stack")
+            let saved = isFavorite ?? store.favorites.contains(favorite)
+            Button { store.favorites.toggle(favorite) } label: {
+                mobileToolIcon(saved ? "heart.fill" : "heart")
                     .foregroundStyle(saved ? Brand.rose : .white.opacity(0.85))
             }.accessibilityLabel(saved ? "取消收藏" : "收藏影片").accessibilityIdentifier("detail.favorite")
             Button { choosingDownloads = true } label: { mobileToolIcon("arrow.down.circle") }
@@ -3253,6 +3253,8 @@ struct VideoDetailView: View {
         let flag = activeFlag
         let history = watchHistories
         let displayVideo = currentVideo()
+        let favorite = videoFavorite(displayVideo)
+        let isFavorite = store.favorites.contains(favorite)
         let entries = LocalCatalogDetailEpisode.entries(items, metadata: metadata, details: tmdb.details,
                                                         sourceTitle: displayVideo.name, flag: flag, fileDetails: episodeDetails)
         let histories = LocalCatalogDetailEpisode.histories(items, entries: history)
@@ -3292,7 +3294,7 @@ struct VideoDetailView: View {
                     }
                 }.fixedSize(horizontal: true, vertical: false)
                 CatalogEpisodeHeader(count: items.count, sources: mobileFlagPicker,
-                                     detailTools: mobileDetailTools, episodeTools: episodeTools)
+                                     detailTools: mobileDetailTools(favorite: favorite, isFavorite: isFavorite), episodeTools: episodeTools)
                     .detailReadableContent()
                 if tmdb.phase == .looking {
                     HStack(spacing: 6) {
@@ -3310,12 +3312,13 @@ struct VideoDetailView: View {
             }
             ScrollViewReader { rail in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(visible) { value in
                             WithPerceptionTracking {
-                                mobileEpisodeButton(value, displayVideo: displayVideo, selection: selection, history: histories[value.id])
-                                    .id(value.id)
+                                mobileEpisodeButton(value, displayVideo: displayVideo, favorite: favorite, isFavorite: isFavorite,
+                                                    selection: selection, history: histories[value.id])
                             }
+                            .id(value.id)
                         }
                     }.padding(.horizontal, 20).padding(.vertical, 2)
                 }
@@ -3332,8 +3335,8 @@ struct VideoDetailView: View {
         .accessibilityIdentifier("detail.episodes")
     }
 
-    private func mobileEpisodeButton(_ value: LocalCatalogDetailEpisode, displayVideo: Video, selection: DetailPlaybackSelection,
-                                     history: PlaybackHistoryEntry?) -> some View {
+    private func mobileEpisodeButton(_ value: LocalCatalogDetailEpisode, displayVideo: Video, favorite: FavoriteItem, isFavorite: Bool,
+                                     selection: DetailPlaybackSelection, history: PlaybackHistoryEntry?) -> some View {
         let episode = value.episode
         let saved = download(episode)
         return Button { selectedEpisode = episode; requestPlayback(episode) } label: {
@@ -3351,7 +3354,7 @@ struct VideoDetailView: View {
         .accessibilityAddTraits(selection.episode?.id == episode.id ? .isSelected : [])
         .overlay(alignment: .topTrailing) { if saved?.status == .completed { DownloadedBadge().padding(4) } }
         .overlay(alignment: .bottomTrailing) {
-            if store.favorites.contains(episodeFavorite(episode)) {
+            if isFavorite {
                 Image(systemName: "heart.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Brand.rose).padding(4).allowsHitTesting(false)
             }
         }
@@ -3362,7 +3365,7 @@ struct VideoDetailView: View {
                     selectedEpisode = episode
                     requestPlayback(episode, mode: .beginning)
                 }
-                FavoriteMenuButton(item: episodeFavorite(episode), name: episode.name)
+                FavoriteMenuButton(item: favorite, name: episode.name, isFavorite: isFavorite)
                 if saved == nil || saved?.status == .failed {
                     Button(L10n.text("Download"), systemImage: "arrow.down.circle") {
                         DownloadLibrary.shared.download(DownloadSource(site: client.site, videoID: video.id, episode: episode, origin: client.origin, historyScope: store.historyScope),

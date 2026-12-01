@@ -60,9 +60,10 @@ struct FavoriteMenuButton: View {
     @Environment(Store.self) private var store
     let item: FavoriteItem
     let name: String
+    var isFavorite: Bool? = nil
     var body: some View {
         WithPerceptionTracking {
-            let on = store.favorites.contains(item)
+            let on = isFavorite ?? store.favorites.contains(item)
             // A menu row is short: the title is already on the card it was opened from.
             Button(L10n.text(on ? "Unlike" : "Like"), systemImage: on ? "heart.slash" : "heart") {
                 store.favorites.toggle(item)

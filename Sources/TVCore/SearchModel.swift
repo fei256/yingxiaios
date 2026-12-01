@@ -286,7 +286,7 @@ import Perception
         results.filter { !hidden($0.site) }
     }
 
-    public func search(_ query: String, config: Subscription, preferences: LocalSearchPreferences? = nil, excluding hidden: @escaping @MainActor (Site) -> Bool = { _ in false }) {
+    public func search(_ query: String, config: Subscription, preferences: LocalSearchPreferences? = nil, refresh: Bool = false, excluding hidden: @escaping @MainActor (Site) -> Bool = { _ in false }) {
         let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
         guard let config = catalog(config) else { reset(); return }
@@ -316,6 +316,7 @@ import Perception
         rank = Dictionary(arrange(eligible, config: config, failing: failing(config)).enumerated().map { ($1.id, $0) }) { first, _ in first }
         total = sites.count
         let cacheKey = value + "|" + eligible.map(\.id).joined(separator: "|")
+        if refresh { cache.removeValue(forKey: cacheKey) }
         if let hit = cache[cacheKey], Date().timeIntervalSince(hit.created) < 300 {
             results = Self.visible(hit.results, excluding: effectiveHidden)
             total = sites.count

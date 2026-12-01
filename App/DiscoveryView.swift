@@ -286,6 +286,13 @@ struct GlobalSearchView: View {
             }
             .padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 4)
             .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Button { if let config = store.subscription { submit(config, refresh: true) } } label: {
+                Image(systemName: "arrow.clockwise").font(.system(size: 20))
+                    .frame(width: 44, height: 52).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel("刷新搜索").help("刷新搜索")
+            .accessibilityIdentifier("search.refresh")
+            .disabled(store.subscription == nil || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button { if let config = store.subscription { submit(config) } } label: {
                 Image(systemName: "arrow.right").font(.system(size: 20))
                     .frame(width: 48, height: 52).contentShape(Rectangle())
@@ -395,7 +402,7 @@ struct GlobalSearchView: View {
                                                    compact: geometry.size.width < 600) { id in
                                         model.select(id.isEmpty ? nil : id)
                                     }
-                                    .frame(width: railWidth)
+                                    .frame(width: railWidth * 0.95)
                                     .padding(.leading, geometry.size.width < 600 ? 8 : Layout.gutter)
                                     .padding(.vertical, Layout.gutter)
                                 }
@@ -1142,7 +1149,7 @@ struct GlobalSearchView: View {
     }
     #endif
 
-    private func submit(_ config: Subscription) {
+    private func submit(_ config: Subscription, refresh: Bool = false) {
         let keyword = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
         rememberQuery(keyword)
@@ -1156,7 +1163,7 @@ struct GlobalSearchView: View {
         entering = false
         #endif
         let preferences = LocalSearchPreferences.load(config: config)
-        model.search(keyword, config: config, preferences: preferences) { [store] site in
+        model.search(keyword, config: config, preferences: preferences, refresh: refresh) { [store] site in
             preferences.mode == .default && store.hiddenSources.contains(site, origin: config.origin)
         }
     }
