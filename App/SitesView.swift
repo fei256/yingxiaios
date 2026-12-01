@@ -3295,7 +3295,6 @@ struct VideoDetailView: View {
                 }.fixedSize(horizontal: true, vertical: false)
                 CatalogEpisodeHeader(count: items.count, sources: mobileFlagPicker,
                                      detailTools: mobileDetailTools(favorite: favorite, isFavorite: isFavorite), episodeTools: episodeTools)
-                    .detailReadableContent()
                 if tmdb.phase == .looking {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
