@@ -69,7 +69,7 @@ public enum GlobalSearch {
     /// Native HTTP, embedded Python, QuickJS and Node have independent limits inside one
     /// global memory/network budget. Pending sources are data, not hundreds of running tasks.
     public static func search(sites: [Site], origin: URL, jarURL: URL?, query: String,
-                              http: HTTPClient = HTTPClient(), concurrency: Int = 8,
+                              http: HTTPClient = HTTPClient(), concurrency: Int = 8, refresh: Bool = false,
                               onResult: @escaping @Sendable (SearchSourceResult) async -> Void) async {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty, !Task.isCancelled else { return }
@@ -83,14 +83,14 @@ public enum GlobalSearch {
             .quickJS: min(4, width), .node: width, .jar: min(5, width)]
         await SearchScheduler.search(sites: eligible, maximumConcurrent: min(12, width * 2), limits: limits,
                                      lane: lane, operation: { site in
-            await fetchPage(site: site, origin: origin, jarURL: jarURL, keyword: keyword, page: 1, http: http)
+            await fetchPage(site: site, origin: origin, jarURL: jarURL, keyword: keyword, page: 1, http: http, refresh: refresh)
         }, onResult: onResult)
     }
 
     /// Pagination shares the same admission budget as first-page and replacement searches.
-    static func page(site: Site, origin: URL, jarURL: URL?, query: String, page: Int, http: HTTPClient) async -> SearchSourceResult {
+    static func page(site: Site, origin: URL, jarURL: URL?, query: String, page: Int, http: HTTPClient, refresh: Bool) async -> SearchSourceResult {
         await SearchScheduler.request(site: site, lane: lane(site)) {
-            await fetchPage(site: site, origin: origin, jarURL: jarURL, keyword: query, page: page, http: http)
+            await fetchPage(site: site, origin: origin, jarURL: jarURL, keyword: query, page: page, http: http, refresh: refresh)
         }
     }
 
@@ -107,7 +107,7 @@ public enum GlobalSearch {
     private enum Answer: Sendable {
         case page(CatalogPage), failure(String), expired, cancelled
     }
-    private static func fetchPage(site: Site, origin: URL, jarURL: URL?, keyword: String, page: Int, http: HTTPClient) async -> SearchSourceResult {
+    private static func fetchPage(site: Site, origin: URL, jarURL: URL?, keyword: String, page: Int, http: HTTPClient, refresh: Bool) async -> SearchSourceResult {
         let began = ContinuousClock.now
         // A first plugin answer includes its local module preparation. HTTP sources need less.
         let seconds = lane(site) == .native ? 15 : 25
@@ -116,7 +116,7 @@ public enum GlobalSearch {
                 do {
                     try Task.checkCancellation()
                     let page = try await CatalogClient(site: site, origin: origin, http: http, jarURL: jarURL)
-                        .list(category: nil, query: keyword, page: page)
+                        .list(category: nil, query: keyword, page: page, refresh: refresh)
                     try Task.checkCancellation()
                     return .page(page)
                 } catch {

@@ -28,6 +28,7 @@ import Perception
     public private(set) var groups: [LocalSearchPreferences.Group] = [] { didSet { groupsInvalid = true; cardsInvalid = true } }
     public private(set) var selectedGroup: String? { didSet { cardsInvalid = true } }
     private var runSites: [Site] = []
+    private var refreshesRun = false
     /// The next page to ask each source for; `Int.max` once a source has no more.
     private var nextPage: [String: Int] = [:]
     private var lastPagedSource: String?
@@ -203,7 +204,7 @@ import Perception
                 guard !Task.isCancelled, self.pageGeneration == pageToken else { break }
                 let page = self.nextPage[result.id] ?? 2
                 let response = await GlobalSearch.page(site: result.site, origin: config.origin, jarURL: config.spiderURL,
-                                                       query: keyword, page: page, http: http)
+                                                       query: keyword, page: page, http: http, refresh: self.refreshesRun)
                 guard !Task.isCancelled, self.runID == run, self.pageGeneration == pageToken else { break }
                 if source == nil { self.lastPagedSource = result.id }
                 guard let answer = response.page else {
@@ -302,6 +303,7 @@ import Perception
         keyword = value; draft = value; results = []; completed = 0
         clearPages()
         runSites = preferences.sites(from: config.sites)
+        refreshesRun = refresh
         groups = preferences.mode == .groups ? preferences.resolvedGroups(sites: config.sites)
             : [.init(id: preferences.mode.rawValue, name: preferences.mode.title, siteIDs: runSites.map(\.id))]
         selectedGroup = refresh && groups.count > 1 ? nil : groups.first?.id
@@ -377,7 +379,8 @@ import Perception
                 : (arranged.filter { warm.contains($0.key) } + arranged.filter { !warm.contains($0.key) }).enumerated().sorted { ($0.element.isBuiltIn ? 0 : 1, $0.offset) < ($1.element.isBuiltIn ? 0 : 1, $1.offset) }.map(\.element)
             let ordered = preferred.filter { !failing($0) } + preferred.filter(failing)
             guard self.generation == token else { return }
-            await GlobalSearch.search(sites: ordered, origin: config.origin, jarURL: config.spiderURL, query: keyword, http: self.http) { result in
+            await GlobalSearch.search(sites: ordered, origin: config.origin, jarURL: config.spiderURL,
+                                      query: keyword, http: self.http, refresh: self.refreshesRun) { result in
                 await self.receive(result, token: token)
             }
             guard self.generation == token else { return }
