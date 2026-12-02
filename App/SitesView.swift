@@ -2705,8 +2705,7 @@ struct VideoDetailView: View {
     @ViewBuilder private var tmdbExtras: some View {
         if let details = tmdb.details {
             #if os(iOS)
-            CatalogDetailSections(details: details, overview: mobileDetailOverview,
-                                  openOverview: { showingDetailOverview = true }) { detailSectionsPresented = $0 }
+            CatalogDetailSections(details: details, showsGenres: false) { detailSectionsPresented = $0 }
                 .id("\(details.mediaType.rawValue):\(details.id)")
                 .padding(.horizontal, -20)
             #else
@@ -2722,8 +2721,7 @@ struct VideoDetailView: View {
             #endif
         } else if let detail {
             #if os(iOS)
-            CatalogSourceDetailSections(video: detail, sourceName: client.site.name, overview: mobileDetailOverview,
-                                        openOverview: { showingDetailOverview = true })
+            CatalogSourceDetailSections(video: detail, sourceName: client.site.name)
             #else
             VStack(alignment: .leading, spacing: 10) {
                 Text(L10n.text("Information")).font(.headline)
@@ -2888,7 +2886,6 @@ struct VideoDetailView: View {
                     selectedEpisode = first
                     requestPlayback(first, mode: mode)
                 }
-                .padding(.bottom, viewportHeight * 0.05 - headerShift - buttonGrowth)
                 #else
                 let continues = first == watchHistory?.continuation(in: activeEpisodes)
                 ViewThatFits(in: .horizontal) {
@@ -3071,9 +3068,16 @@ struct VideoDetailView: View {
                                 mobileDetailHeader(size: geometry.size, showsPlaybackRow: showsPlaybackRow)
                                 if detail != nil {
                                     VStack(alignment: .leading, spacing: 24) {
-                                        VStack(alignment: .leading, spacing: 12) {
+                                        VStack(alignment: .leading, spacing: 16) {
                                             if showsPlaybackRow {
                                                 playControl(viewportHeight: geometry.size.height).centeredCatalogPlaybackRow(in: width)
+                                            }
+                                            let overview = mobileDetailOverview
+                                            if !overview.isEmpty {
+                                                VStack(alignment: .leading, spacing: 6) {
+                                                    Text("剧情简介").font(.system(size: 19, weight: .semibold))
+                                                    LocalCatalogSynopsisButton(overview: overview) { showingDetailOverview = true }
+                                                }.detailReadableContent()
                                             }
                                             episodePanel
                                         }
@@ -3316,7 +3320,7 @@ struct VideoDetailView: View {
             }
             ScrollViewReader { rail in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 14) {
+                    HStack(alignment: .top, spacing: 14) {
                         ForEach(visible) { value in
                             WithPerceptionTracking {
                                 mobileEpisodeButton(value, displayVideo: displayVideo, favorite: favorite, isFavorite: isFavorite,
@@ -3324,7 +3328,9 @@ struct VideoDetailView: View {
                             }
                             .id(value.id)
                         }
-                    }.padding(.horizontal, 20).padding(.vertical, 2)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20).padding(.vertical, 2)
                 }
                 .coordinateSpace(name: LocalCatalogDetailEpisodeCard.railSpace)
                 .onAppear {

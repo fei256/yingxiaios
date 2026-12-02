@@ -78,7 +78,6 @@ struct LocalCatalogDetailEpisodeCard: View {
         let metadata = self.metadata
         let parts = value.fileDetail?.components(separatedBy: " · ") ?? []
         let size = parts.last.flatMap { part in ["M", "G", "T"].contains(where: part.hasSuffix) ? part : nil }
-        let fileDetail = size == nil ? parts.joined(separator: " · ") : parts.dropLast().joined(separator: " · ")
         let summary = value.episode.name == value.title && !overview.isEmpty ? overview : value.episode.name
         VStack(alignment: .leading, spacing: 0) {
             Color(white: 0.20)
@@ -112,17 +111,18 @@ struct LocalCatalogDetailEpisodeCard: View {
                     }
                 }
             VStack(alignment: .leading, spacing: 5) {
-                Text(metadata).font(.system(size: captionSize - 1))
-                    .foregroundStyle(.white.opacity(0.58)).lineLimit(1, reservesSpace: true)
+                if !metadata.isEmpty {
+                    Text(metadata).font(.system(size: captionSize - 1))
+                        .foregroundStyle(.white.opacity(0.58))
+                }
                 Text(summary).font(.system(size: captionSize)).foregroundStyle(.white.opacity(0.9))
-                    .lineLimit(4, reservesSpace: true)
-                Text(fileDetail).font(.system(size: captionSize - 1))
-                    .foregroundStyle(.white.opacity(0.55)).lineLimit(1, reservesSpace: true)
             }
+            .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 8)
         }
         .frame(width: width, alignment: .topLeading)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(.white)
         .background(.white.opacity(selected ? 0.09 : 0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {

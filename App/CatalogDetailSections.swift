@@ -8,6 +8,7 @@ struct CatalogDetailSections: View {
     let details: TMDBMatch.Details
     var overview = ""
     var openOverview: (() -> Void)? = nil
+    var showsGenres = true
     var presentationChanged: (Bool) -> Void = { _ in }
     @State private var calendarShown = false
 
@@ -43,7 +44,7 @@ struct CatalogDetailSections: View {
                     }.padding(.horizontal, 20)
                 }
                 if let studios = details.studios, !studios.isEmpty { studioRail(studios) }
-                if !details.genres.isEmpty || details.genreItems?.isEmpty == false { genres }
+                if showsGenres && (!details.genres.isEmpty || details.genreItems?.isEmpty == false) { genres }
                 if details.mediaType == .tv, !seasons.isEmpty || details.nextEpisode != nil { calendarAction }
                 facts
                 if let recommendations = details.recommendations, !recommendations.isEmpty { related(recommendations) }
@@ -193,8 +194,6 @@ struct CatalogDetailSections: View {
 struct CatalogSourceDetailSections: View {
     let video: Video
     let sourceName: String
-    var overview = ""
-    var openOverview: (() -> Void)? = nil
     private var metadata: LocalCatalogSourceMetadata { LocalCatalogSourceMetadata(video) }
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -205,19 +204,12 @@ struct CatalogSourceDetailSections: View {
                     if let director = metadata.director { sourceFact("导演", director) }
                 }
             }
-            if !overview.isEmpty, let openOverview {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("剧情简介").font(.system(size: 19, weight: .semibold))
-                    LocalCatalogSynopsisButton(overview: overview, open: openOverview)
-                }
-            }
             VStack(alignment: .leading, spacing: 14) {
                 Text(L10n.text("Information")).font(.system(size: 19, weight: .semibold))
                 sourceFact("作品", video.name)
                 sourceFact("来源", SourceLabel(sourceName).text)
                 if let year = metadata.year { sourceFact("年份", year) }
                 if let area = metadata.area { sourceFact("地区", area) }
-                if let type = metadata.type { sourceFact("类型", type) }
                 if let remarks = metadata.remarks { sourceFact("资源信息", remarks) }
             }
         }
