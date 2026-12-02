@@ -168,7 +168,10 @@ struct LocalSourceSettingsView: View {
                         }) {
                         ForEach(store.managedSubscriptions(in: group)) { entry in
                             ManagedLocalSourceRow(entry: entry, group: group, reorderEnabled: !preparingSelection,
-                                reorderSession: $reorderSession, remove: { selectedRemoval = entry })
+                                reorderSession: $reorderSession, remove: {
+                                    if group == .subscription { store.removeSubscription(entry) }
+                                    else { selectedRemoval = entry }
+                                })
                                 .disabled(preparingSelection)
                                 .localSettingsReorderRow(id: entry.address)
                         }
@@ -231,8 +234,9 @@ private struct ManagedLocalSourceRow: View {
                     }, set: { enabled in Task { await store.setSubscription(entry, enabled: enabled) } }))
                         .labelsHidden().fixedSize()
                         .accessibilityIdentifier("sources.entry.\(entry.id).enabled")
-                    Button("删除", role: .destructive, action: remove)
-                        .frame(minWidth: 44, minHeight: 44)
+                    Button(role: .destructive, action: remove) {
+                        Text("删除").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
                         .accessibilityLabel("删除 " + entry.title)
                         .accessibilityIdentifier("sources.entry.\(entry.id).delete")
                     Button("更新") { Task { await store.refreshSource(entry) } }
