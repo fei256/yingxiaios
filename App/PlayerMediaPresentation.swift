@@ -119,6 +119,7 @@ struct PlayerMediaBadges: View {
     @State private var rulesRevision = 0
     let session: PlaybackSession
     let channel: Channel
+    let showInformation: () -> Void
     private var badges: [PlayerBadgeRules.Row] {
         let info = session.engine.playbackInfo
         let title = [channel.name, channel.historyContext?.videoName, channel.historyContext?.episodeName].compactMap { $0 }.joined(separator: " ")
@@ -153,14 +154,24 @@ struct PlayerMediaBadges: View {
     }
     var body: some View {
         WithPerceptionTracking {
-            PlayerBadgeFlow(spacing: 7) {
-                ForEach(enabled ? badges : []) { badge in
-                    LocalMediaBadgeImage(badge: badge, builtin: catalog.builtin)
+            let rows = enabled ? badges : []
+            VStack(alignment: .leading, spacing: 0) {
+                if !rows.isEmpty {
+                    Button(action: showInformation) {
+                        PlayerBadgeFlow(spacing: 7) {
+                            ForEach(rows) { badge in
+                                LocalMediaBadgeImage(badge: badge, builtin: catalog.builtin)
+                            }
+                        }
+                        .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                        .playerControlTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("媒体规格")
+                    .accessibilityHint("打开视频信息")
+                    .accessibilityIdentifier("player.badges")
                 }
             }
-            .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
-            .accessibilityElement(children: .combine).accessibilityLabel("媒体规格")
-            .accessibilityIdentifier("player.badges")
             .onReceive(NotificationCenter.default.publisher(for: LocalMediaBadgeStore.changed)) { _ in rulesRevision &+= 1 }
             .task(id: enabled ? rulesRevision : nil) {
                 guard enabled else { return }

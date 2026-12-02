@@ -770,21 +770,20 @@ struct MobilePlayerView: View {
 
     private var infoRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            PlayerTitleLogo(channel: channel, compact: playerSize.width < 600)
+            VStack(alignment: .leading, spacing: 0) {
+                PlayerTitleLogo(channel: channel, compact: playerSize.width < 600)
+                PlayerMediaBadges(session: session, channel: channel) { togglePanel(.information) }
+            }
             Spacer(minLength: 0)
             informationButton
         }.padding(.bottom, 2)
     }
 
     private var informationButton: some View {
-        let ready = showsTransport
-        let showSummary = controlsVisible && ready && showsPlaybackInfo && session.showsPicture && !pip.active && playingOn == nil
+        let showSummary = controlsVisible && showsTransport && showsPlaybackInfo && session.showsPicture && !pip.active && playingOn == nil
         let tags = showSummary ? session.engine.playbackInfo.badges : []
         return Button { togglePanel(.information) } label: {
-            VStack(alignment: .trailing, spacing: 3) {
-                if ready {
-                    PlayerMediaBadges(session: session, channel: channel)
-                }
+            Group {
                 if tags.isEmpty {
                     Image(systemName: "info.circle")
                 } else {
