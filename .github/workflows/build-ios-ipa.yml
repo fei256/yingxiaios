@@ -569,6 +569,7 @@ jobs:
       - name: Check detail layout across iPhone and iPad
         run: |
           xcrun swiftc -swift-version 6 -parse-as-library App/CatalogDetailMetrics.swift \
+            Sources/TVCore/LocalDetailEpisodeNumbers.swift App/LocalCatalogDetailRules.swift \
             Tests/DetailAppearance/checks.swift -o build/ci/detail-layout-checks
           build/ci/detail-layout-checks
 

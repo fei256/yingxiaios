@@ -3,6 +3,7 @@ import CoreGraphics
 
 @main enum DetailAppearanceChecks {
     static func main() {
+        checkEpisodeOrder()
         // A three-card viewport preloads one neighbour at each end, including after jumping to a resume episode.
         for (first, expected) in [(0, 0...3), (14, 13...17), (27, 26...29)] {
             let loaded = (0..<30).filter { index in
@@ -43,5 +44,32 @@ import CoreGraphics
                          "A rotated phone must not retain the portrait top gap")
         }
         print("Detail layout checks passed for landscape iPad, portrait, narrow windows and rotated phones.")
+    }
+
+    static func checkEpisodeOrder() {
+        typealias Rules = LocalCatalogDetailRules
+        let source = (1...48).reversed().enumerated().map { index, number in
+            Rules.EpisodeKey(index: index, season: 1, number: number, extra: false)
+        }
+        for descending in [true, false] {
+            let ordered = Rules.ordered(source, descending: descending)
+            let expected = descending ? Array((1...48).reversed()) : Array(1...48)
+            let first = Rules.page(ordered, group: 0)
+            let second = Rules.page(ordered, group: 1)
+            precondition(first.compactMap(\.number) == Array(expected.prefix(30)))
+            precondition(second.compactMap(\.number) == Array(expected.dropFirst(30)))
+            precondition(Rules.pageTitle(ordered, group: 0) == (descending ? "48–19" : "1–30"))
+            precondition(Rules.pageTitle(ordered, group: 1) == (descending ? "18–1" : "31–48"))
+            precondition(ordered.allSatisfy { source[$0.index].number == $0.number })
+        }
+        let mixed: [Rules.EpisodeKey] = [
+            .init(index: 0, season: 1, number: 10, extra: true),
+            .init(index: 1, season: 2, number: 1, extra: false),
+            .init(index: 2, season: 1, number: 10, extra: false),
+            .init(index: 3, season: 1, number: nil, extra: false),
+            .init(index: 4, season: 1, number: 2, extra: false)
+        ]
+        precondition(Rules.ordered(mixed, descending: false).map(\.index) == [4, 2, 1, 3, 0])
+        precondition(Rules.ordered(mixed, descending: true).map(\.index) == [1, 2, 4, 3, 0])
     }
 }

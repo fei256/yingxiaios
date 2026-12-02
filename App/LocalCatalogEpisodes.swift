@@ -1,6 +1,19 @@
 import SwiftUI
 import TVCore
 
+extension LocalCatalogDetailRules {
+    static func episodeKeys(_ items: [Episode], metadata: [Episode.ID: TMDBMatch.EpisodeInfo],
+                            matchedSeason: Int?, sourceTitle: String) -> [EpisodeKey] {
+        let titleSeason = numbers(items.first?.flag ?? "").season ?? numbers(sourceTitle).season ?? 1
+        return items.enumerated().map { index, episode in
+            let parsed = numbers(episode.name)
+            let info = metadata[episode.id]
+            let season = (info == nil ? nil : matchedSeason) ?? parsed.season ?? titleSeason
+            return EpisodeKey(index: index, season: season, number: info?.number ?? parsed.episode, extra: isExtra(episode.name))
+        }
+    }
+}
+
 #if os(iOS)
 struct LocalCatalogDetailEpisode: Identifiable {
     let episode: Episode
@@ -12,20 +25,16 @@ struct LocalCatalogDetailEpisode: Identifiable {
     var id: Episode.ID { episode.id }
 
     static func entries(_ episodes: [Episode], metadata: [Episode.ID: TMDBMatch.EpisodeInfo], details: TMDBMatch.Details?,
-                        sourceTitle: String, flag: String, fileDetails: [Episode.ID: String]) -> [Self] {
-        let titleSeason = LocalCatalogDetailRules.numbers(flag).season ?? LocalCatalogDetailRules.numbers(sourceTitle).season ?? 1
+                        sourceTitle: String, fileDetails: [Episode.ID: String]) -> [Self] {
+        let keys = LocalCatalogDetailRules.episodeKeys(episodes, metadata: metadata, matchedSeason: details?.season?.number, sourceTitle: sourceTitle)
         let movieTitle = details?.mediaType == .movie ? details?.name : nil
-        return episodes.enumerated().map { index, episode in
-            let numbers = LocalCatalogDetailRules.numbers(episode.name)
+        return zip(episodes, keys).map { episode, key in
             let info = metadata[episode.id]
-            let number = info?.number ?? numbers.episode
-            let season = info == nil ? numbers.season ?? titleSeason : details?.season?.number ?? numbers.season ?? titleSeason
-            let extra = LocalCatalogDetailRules.isExtra(episode.name)
-            let prefix = season == 0 ? "特别篇 · " : season > 1 ? "第 \(season) 季 · " : ""
-            let label = movieTitle == nil && !extra ? number.map { prefix + "第 \($0) 集" } : nil
+            let prefix = key.season == 0 ? "特别篇 · " : key.season > 1 ? "第 \(key.season) 季 · " : ""
+            let label = movieTitle == nil && !key.extra ? key.number.map { prefix + "第 \($0) 集" } : nil
             let title = movieTitle ?? (info?.name.isEmpty == false ? info!.name : episode.name)
             return Self(episode: episode, info: info, title: title, numberLabel: label, fileDetail: fileDetails[episode.id],
-                        key: .init(index: index, season: season, number: number, extra: extra))
+                        key: key)
         }
     }
 

@@ -3256,37 +3256,42 @@ struct VideoDetailView: View {
         let favorite = videoFavorite(displayVideo)
         let isFavorite = store.favorites.contains(favorite)
         let entries = LocalCatalogDetailEpisode.entries(items, metadata: metadata, details: tmdb.details,
-                                                        sourceTitle: displayVideo.name, flag: flag, fileDetails: episodeDetails)
+                                                        sourceTitle: displayVideo.name, fileDetails: episodeDetails)
         let histories = LocalCatalogDetailEpisode.histories(items, entries: history)
-        let ordered = LocalCatalogDetailRules.ordered(entries.map(\.key))
+        let ordered = LocalCatalogDetailRules.ordered(entries.map(\.key), descending: reversesEpisodes)
         let count = (entries.count + LocalCatalogDetailRules.groupSize - 1) / LocalCatalogDetailRules.groupSize
         let selection = DetailPlaybackSelection(episodes: items, activeFlag: flag, selectedEpisode: selectedEpisode, history: history)
-        let continuationIndex = ordered.firstIndex { entries[$0.index].id == selection.episode?.id } ?? 0
-        let group = mobileEpisodeGroupFlag == flag ? min(mobileEpisodeGroup, max(0, count - 1)) : continuationIndex / LocalCatalogDetailRules.groupSize
-        let visible = LocalCatalogDetailRules.page(ordered, group: group, descending: reversesEpisodes).map { entries[$0.index] }
+        let manualGroup = mobileEpisodeGroupFlag == flag
+        let focusID = selectedEpisode?.flag == flag || !histories.isEmpty ? selection.episode?.id : nil
+        let continuationIndex = focusID.flatMap { id in ordered.firstIndex { entries[$0.index].id == id } } ?? 0
+        let group = manualGroup ? min(mobileEpisodeGroup, max(0, count - 1)) : continuationIndex / LocalCatalogDetailRules.groupSize
+        let visible = LocalCatalogDetailRules.page(ordered, group: group).map { entries[$0.index] }
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 let episodeTools = HStack(spacing: 4) {
                     if count > 1 {
                         Menu {
                             ForEach(0..<count, id: \.self) { index in
-                                let start = index * LocalCatalogDetailRules.groupSize + 1
-                                let end = min((index + 1) * LocalCatalogDetailRules.groupSize, entries.count)
+                                let title = LocalCatalogDetailRules.pageTitle(ordered, group: index)
                                 Button {
                                     mobileEpisodeGroupFlag = flag; mobileEpisodeGroup = index
                                 } label: {
-                                    if index == group { Label("\(start)–\(end)", systemImage: "checkmark") }
-                                    else { Text("\(start)–\(end)") }
+                                    if index == group { Label(title, systemImage: "checkmark") }
+                                    else { Text(title) }
                                 }
                                 .accessibilityAddTraits(index == group ? .isSelected : [])
                                 .accessibilityIdentifier("detail.episodeGroup.\(index)")
                             }
                         } label: { mobileToolIcon("list.bullet") }
                             .accessibilityLabel("选择剧集分段").accessibilityIdentifier("detail.episodeGroups")
-                            .accessibilityValue("\(group * LocalCatalogDetailRules.groupSize + 1) 到 \(min((group + 1) * LocalCatalogDetailRules.groupSize, entries.count))")
+                            .accessibilityValue(LocalCatalogDetailRules.pageTitle(ordered, group: group))
                     }
                     if items.count > 1 {
-                        Button { reversesEpisodes.toggle() } label: {
+                        Button {
+                            mobileEpisodeGroupFlag = flag
+                            mobileEpisodeGroup = 0
+                            reversesEpisodes.toggle()
+                        } label: {
                             mobileToolIcon("arrow.up.arrow.down")
                                 .foregroundStyle(reversesEpisodes ? Brand.amber : .white.opacity(0.8))
                         }.buttonStyle(.plain).accessibilityLabel(reversesEpisodes ? "切换为正序" : "切换为倒序")
@@ -3323,7 +3328,7 @@ struct VideoDetailView: View {
                 }
                 .coordinateSpace(name: LocalCatalogDetailEpisodeCard.railSpace)
                 .onAppear {
-                    if let id = selection.episode?.id, visible.contains(where: { $0.id == id }) { rail.scrollTo(id, anchor: .center) }
+                    if !manualGroup, let id = focusID { rail.scrollTo(id, anchor: .center) }
                 }
                 .appOnChange(of: selection.episode?.id) { _, id in
                     if let id, visible.contains(where: { $0.id == id }) { rail.scrollTo(id, anchor: .center) }
@@ -3456,9 +3461,6 @@ struct VideoDetailView: View {
     /// What the pickers show for an episode: its short label when its line has them, else its name without the size tag.
     private func episodeTitle(_ episode: Episode) -> String { episodeLabels[episode.id] ?? EpisodeRow.title(episode.name) }
 
-    /// The episodes in the order the lists show them. Only the lists: Play and the next episode still follow the source.
-    private func shownOrder(_ items: [Episode]) -> [Episode] { reversesEpisodes ? items.reversed() : items }
-
     private func episodeList(_ items: [Episode]) -> some View {
         // A chip fits about six characters before it truncates (《一…); longer names get rows.
         let longNames = (items.map { (episodeLabels[$0.id] ?? $0.name).count }.max() ?? 0) > 6
@@ -3480,9 +3482,11 @@ struct VideoDetailView: View {
         let columns = showsStills ? [GridItem(.adaptive(minimum: TMDBMetrics.episodeTile), spacing: TMDBMetrics.spacing, alignment: .top)]
             : longNames ? rowColumns : [GridItem(.adaptive(minimum: episodeMin), spacing: 8)]
         #endif
+        let keys = LocalCatalogDetailRules.episodeKeys(items, metadata: stills, matchedSeason: tmdb.details?.season?.number, sourceTitle: currentVideo().name)
+        let shown = LocalCatalogDetailRules.ordered(keys, descending: reversesEpisodes).map { items[$0.index] }
         return LazyVGrid(columns: columns, spacing: showsStills ? TMDBMetrics.spacing : longNames ? 4 : 8) {
             WithPerceptionTracking {
-                ForEach(shownOrder(items)) { episode in
+                ForEach(shown) { episode in
                     WithPerceptionTracking {
                         let saved = download(episode)
                         Group {

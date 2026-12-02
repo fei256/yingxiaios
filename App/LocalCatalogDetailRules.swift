@@ -13,22 +13,31 @@ enum LocalCatalogDetailRules {
         let number: Int?
         let extra: Bool
     }
-    static func ordered(_ items: [EpisodeKey]) -> [EpisodeKey] {
+    static func ordered(_ items: [EpisodeKey], descending: Bool) -> [EpisodeKey] {
         items.sorted { lhs, rhs in
             if lhs.extra != rhs.extra { return !lhs.extra }
             if (lhs.number == nil) != (rhs.number == nil) { return lhs.number != nil }
             if let left = lhs.number, let right = rhs.number {
-                if lhs.season != rhs.season { return lhs.season < rhs.season }
-                if left != right { return left < right }
+                if lhs.season != rhs.season { return descending && !lhs.extra ? lhs.season > rhs.season : lhs.season < rhs.season }
+                if left != right { return descending && !lhs.extra ? left > right : left < right }
+            } else if descending && !lhs.extra {
+                return lhs.index > rhs.index
             }
             return lhs.index < rhs.index
         }
     }
-    static func page(_ items: [EpisodeKey], group: Int, descending: Bool) -> [EpisodeKey] {
+    static func page(_ items: [EpisodeKey], group: Int) -> ArraySlice<EpisodeKey> {
         guard !items.isEmpty else { return [] }
         let start = min(max(0, group), (items.count - 1) / groupSize) * groupSize
-        let selected = Array(items[start..<min(start + groupSize, items.count)])
-        return descending ? selected.filter { !$0.extra }.reversed() + selected.filter(\.extra) : selected
+        return items[start..<min(start + groupSize, items.count)]
+    }
+    static func pageTitle(_ items: [EpisodeKey], group: Int) -> String {
+        let entries = page(items, group: group)
+        guard let first = entries.first, let last = entries.last, !last.extra,
+              first.season == last.season, let start = first.number, let end = last.number else {
+            return "第 \(group + 1) 段"
+        }
+        return start == end ? "\(start)" : "\(start)–\(end)"
     }
     static func episodeRange(_ numbers: [Int]) -> String {
         let sorted = Set(numbers).sorted()

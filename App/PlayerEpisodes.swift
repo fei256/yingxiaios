@@ -114,6 +114,7 @@ struct PlayerEpisodesSheet: View {
                     WithPerceptionTracking {
                         VStack(alignment: .leading, spacing: 14) {
                             header(catalog, count: items.count)
+                                .id("player.episodes.header")
                             if flags.count > 1 {
                                 SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: flag, horizontalInset: 16) {
                                     selectedFlag = $0
@@ -126,12 +127,13 @@ struct PlayerEpisodesSheet: View {
                                     .font(.footnote).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            grid(items, labels: catalog.labels, details: catalog.details, current: current?.id)
+                            grid(items, sourceTitle: catalog.video.name, labels: catalog.labels, details: catalog.details, current: current?.id)
                         }
                         .padding(16)
                     }
                 }
                 .onAppear { if let id = current?.id { proxy.scrollTo(id, anchor: .center) } }
+                .appOnChange(of: reversesEpisodes) { _, _ in proxy.scrollTo("player.episodes.header", anchor: .top) }
             }
         }
     }
@@ -161,7 +163,7 @@ struct PlayerEpisodesSheet: View {
         }
     }
 
-    private func grid(_ items: [Episode], labels: [Episode.ID: String], details: [Episode.ID: String], current: Episode.ID?) -> some View {
+    private func grid(_ items: [Episode], sourceTitle: String, labels: [Episode.ID: String], details: [Episode.ID: String], current: Episode.ID?) -> some View {
         // TMDB's stills when its season lines up with most of the episodes and has pictures for them, as on the page.
         let stills = tmdb.episodes(items)
         let showsStills = items.count > 1 && stills.values.filter { $0.still != nil }.count * 2 >= items.count
@@ -169,7 +171,8 @@ struct PlayerEpisodesSheet: View {
         // 第1集, 01, 4K国语: small tiles. File names and long titles: two-line cards.
         let short = (titles.values.map(\.count).max() ?? 0) <= 6
         let minimum: CGFloat = showsStills ? Self.stillTile : short ? Self.shortTile : Self.longTile
-        let shown = reversesEpisodes ? items.reversed() : items
+        let keys = LocalCatalogDetailRules.episodeKeys(items, metadata: stills, matchedSeason: tmdb.details?.season?.number, sourceTitle: sourceTitle)
+        let shown = LocalCatalogDetailRules.ordered(keys, descending: reversesEpisodes).map { items[$0.index] }
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: showsStills ? 12 : 8, alignment: .top)],
                          spacing: showsStills ? 14 : 8) {
                              WithPerceptionTracking {
