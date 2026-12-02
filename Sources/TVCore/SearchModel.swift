@@ -304,15 +304,20 @@ import Perception
         runSites = preferences.sites(from: config.sites)
         groups = preferences.mode == .groups ? preferences.resolvedGroups(sites: config.sites)
             : [.init(id: preferences.mode.rawValue, name: preferences.mode.title, siteIDs: runSites.map(\.id))]
-        selectedGroup = groups.first?.id
+        selectedGroup = refresh && groups.count > 1 ? nil : groups.first?.id
         let eligible = Self.eligible(runSites, jarURL: config.spiderURL, excluding: effectiveHidden)
         let now = Date()
-        paused = eligible.filter { SourceHealth.shared.paused($0, origin: config.origin, now: now) }
+        paused = refresh ? [] : eligible.filter { SourceHealth.shared.paused($0, origin: config.origin, now: now) }
         let held = Set(paused.map(\.id))
         let sites = eligible.filter { !held.contains($0.id) }
         asking = Set(sites.map(\.key))
-        let preferred = UserDefaults.standard.string(forKey: Self.sourceKey)
-        selectedSource = sites.contains { $0.id == preferred && includesInSelectedGroup($0.id) } ? preferred : nil; scrollID = nil
+        if refresh {
+            select(nil)
+        } else {
+            let preferred = UserDefaults.standard.string(forKey: Self.sourceKey)
+            selectedSource = sites.contains { $0.id == preferred && includesInSelectedGroup($0.id) } ? preferred : nil
+            scrollID = nil
+        }
         rank = Dictionary(arrange(eligible, config: config, failing: failing(config)).enumerated().map { ($1.id, $0) }) { first, _ in first }
         total = sites.count
         let cacheKey = value + "|" + eligible.map(\.id).joined(separator: "|")
