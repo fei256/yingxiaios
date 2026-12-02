@@ -3074,10 +3074,8 @@ struct VideoDetailView: View {
                                             }
                                             let overview = mobileDetailOverview
                                             if !overview.isEmpty {
-                                                VStack(alignment: .leading, spacing: 6) {
-                                                    Text("剧情简介").font(.system(size: 19, weight: .semibold))
-                                                    LocalCatalogSynopsisButton(overview: overview) { showingDetailOverview = true }
-                                                }.detailReadableContent()
+                                                LocalCatalogSynopsisButton(overview: overview) { showingDetailOverview = true }
+                                                    .detailReadableContent()
                                             }
                                             episodePanel
                                         }
